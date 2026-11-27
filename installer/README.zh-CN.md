@@ -1,0 +1,35 @@
+# 蓝色星原 Mac 安装器 0.1.0-private
+
+需要 Apple Silicon、macOS 26 或更新版本及 Rosetta 2。使用者无需安装编译器或 Python。
+
+## 新安装
+
+1. 从游戏官网下载《蓝色星原：旅谣》Windows 启动器安装包。
+2. 打开“蓝色星原 Mac 安装器.app”，选择空安装目录和刚下载的 EXE。
+3. 安装完成后打开“蓝色星原”，自行确认官方协议。
+4. 保持官方默认游戏下载位置 `C:\AzurPromilia\Game`，下载后点击“开始游戏”。
+
+安装器会创建独立的 Recovery、State、Launcher、Game、Apps、Helpers 和 logs。固定使用
+Direct3D 11 / DXMT / Metal，并启用 coherent-event 完成顺序修正。
+
+## 更新与修复
+
+打开新安装器并选择原安装目录。已有启动器时 EXE 可留空。安装器在临时事务目录中准备
+运行库并复制现有 State，校验成功后才切换；Game、Launcher、登录环境、设置与缓存保留。
+切换失败会恢复原环境，成功后删除本安装器创建的旧运行库事务副本。
+
+## 外置磁盘与移动目录
+
+支持可写 APFS 或 Mac OS 扩展（HFS+）磁盘。移动时先退出蓝色星原，再移动整个安装目录，
+从新位置的 `Apps/蓝色星原.app` 打开。exFAT、FAT、NTFS 和网络卷不作为 Wine 前缀位置。
+
+## 诊断
+
+退出游戏后打开“蓝色星原兼容诊断”。生成的 ZIP 包含系统摘要、固定组件和 ACE 文件哈希、
+服务关键字段及最近会话中的相关错误行；不会打包账号文件、完整 prefix 或游戏资源。
+
+## 与终末地隔离
+
+本安装器只识别 `.azur-promilia-installer-v1`，使用
+`io.wineazur.*` 应用 ID 和独立锁、前缀、缓存、日志。清理脚本只删除带蓝色星原备份标记
+的事务副本，不扫描 Wine_Endfield。

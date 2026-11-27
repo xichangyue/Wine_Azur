@@ -1,0 +1,410 @@
+--- a/server/sock.c
++++ b/server/sock.c
+@@ -469,6 +469,7 @@
+ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async );
+ static void sock_cancel_async( struct fd *fd, struct async *async );
+ static void sock_reselect_async( struct fd *fd, struct async_queue *queue );
++static void sock_rebind_async_fds( struct sock *sock, struct fd *old_fd, struct fd *new_fd );
+ 
+ static int accept_into_socket( struct sock *sock, struct sock *acceptsock );
+ static struct sock *accept_socket( struct sock *sock );
+@@ -801,7 +802,10 @@
+ 
+ static void sock_reselect( struct sock *sock )
+ {
+-    int ev = sock_get_poll_events( sock->fd );
++    int ev;
++
++    if (!sock || !sock->fd || !sock->type) return;
++    ev = sock_get_poll_events( sock->fd );
+ 
+     if (debug_level)
+         fprintf(stderr,"sock_reselect(%p): new mask %x\n", sock, ev);
+@@ -2032,11 +2036,17 @@
+ 
+     if (sock->fd)
+     {
+-        options = get_fd_options( sock->fd );
+-        release_object( sock->fd );
+-    }
++        struct fd *old_fd = sock->fd;
++        struct fd *new_fd;
+ 
+-    if (!(sock->fd = create_anonymous_fd( &sock_fd_ops, sockfd, &sock->obj, options )))
++        options = get_fd_options( old_fd );
++        if (!(new_fd = create_anonymous_fd( &sock_fd_ops, sockfd, &sock->obj, options )))
++            return -1;
++        sock_rebind_async_fds( sock, old_fd, new_fd );
++        release_object( old_fd );
++        sock->fd = new_fd;
++    }
++    else if (!(sock->fd = create_anonymous_fd( &sock_fd_ops, sockfd, &sock->obj, options )))
+     {
+         return -1;
+     }
+@@ -2133,6 +2143,35 @@
+     sock->reported_events &= ~AFD_POLL_ACCEPT;
+     sock_reselect( sock );
+     return acceptsock;
++}
++
++/* Socket objects keep their own async queues while init_socket() and
++ * accept_into_socket() replace sock->fd. queue_async() stores a weak fd
++ * pointer, so update those pointers before the old fd can be destroyed. */
++static void sock_rebind_async_fds( struct sock *sock, struct fd *old_fd, struct fd *new_fd )
++{
++    static const char marker[] __attribute__((used)) =
++        "ENDFIELD-LAB: sock async fd rebind";
++    static int diagnostics = -1;
++    static unsigned int reported;
++
++    (void)marker;
++    if (!sock || !old_fd || old_fd == new_fd) return;
++
++    if (diagnostics == -1) diagnostics = getenv( "WINE_AZUR_FD_DIAGNOSTICS" ) != NULL;
++    if (diagnostics && reported++ < 10)
++    {
++        fprintf( stderr, "wineserver: sock async fd rebind sock=%p old=%p new=%p\n",
++                 sock, old_fd, new_fd );
++        fflush( stderr );
++    }
++
++    async_queue_rebind_fd( &sock->read_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->write_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->ifchange_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->accept_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->connect_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->poll_q, old_fd, new_fd );
+ }
+ 
+ static int accept_into_socket( struct sock *sock, struct sock *acceptsock )
+@@ -2178,6 +2217,7 @@
+     acceptsock->deferred = NULL;
+     acceptsock->connect_time = current_time;
+     fd_copy_completion( acceptsock->fd, newfd );
++    sock_rebind_async_fds( acceptsock, acceptsock->fd, newfd );
+     release_object( acceptsock->fd );
+     acceptsock->fd = newfd;
+ 
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -27,6 +27,8 @@
+ 
+ #include "config.h"
+ 
++#include <stdio.h>
++
+ #include <IOKit/pwr_mgt/IOPMLib.h>
+ #define GetCurrentThread Mac_GetCurrentThread
+ #define LoadResource Mac_LoadResource
+@@ -240,7 +242,7 @@
+ static void set_cocoa_window_properties(struct macdrv_win_data *data)
+ {
+     DWORD style, ex_style;
+-    HWND owner;
++    HWND owner, parent;
+     macdrv_window owner_win;
+     struct macdrv_window_features wf;
+     struct macdrv_window_state state;
+@@ -251,6 +253,14 @@
+     owner = NtUserGetWindowRelative(data->hwnd, GW_OWNER);
+     if (owner)
+         owner = NtUserGetAncestor(owner, GA_ROOT);
++    else if (getenv("WINE_MAC_KEEP_LAYERED_POPUP_ON_SETPARENT") &&
++             (style & WS_POPUP) && (ex_style & WS_EX_LAYERED) &&
++             (parent = NtUserGetAncestor(data->hwnd, GA_PARENT)) &&
++             parent != NtUserGetDesktopWindow())
++    {
++        owner = NtUserGetAncestor(parent, GA_ROOT);
++        TRACE("using logical parent %p root %p for layered popup %p\n", parent, owner, data->hwnd);
++    }
+     owner_win = macdrv_get_cocoa_window(owner, TRUE);
+     macdrv_set_cocoa_parent_window(data->cocoa_window, owner_win);
+ 
+@@ -1347,18 +1357,34 @@
+ void macdrv_SetParent(HWND hwnd, HWND parent, HWND old_parent)
+ {
+     struct macdrv_win_data *data;
++    macdrv_window parent_window = NULL;
++    DWORD style, ex_style;
++    BOOL keep_layered_popup;
+ 
+     TRACE("%p, %p, %p\n", hwnd, parent, old_parent);
+ 
+     if (parent == old_parent) return;
++    style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
++    ex_style = NtUserGetWindowLongW(hwnd, GWL_EXSTYLE);
++    keep_layered_popup = getenv("WINE_MAC_KEEP_LAYERED_POPUP_ON_SETPARENT") &&
++                         (style & WS_POPUP) && (ex_style & WS_EX_LAYERED);
++    if (keep_layered_popup && parent != NtUserGetDesktopWindow())
++        parent_window = macdrv_get_cocoa_window(NtUserGetAncestor(parent, GA_ROOT), TRUE);
+     if (!(data = get_win_data(hwnd))) return;
+ 
+     if (parent != NtUserGetDesktopWindow()) /* a child window */
+     {
+-        if (old_parent == NtUserGetDesktopWindow())
++        if (old_parent == NtUserGetDesktopWindow() && !keep_layered_popup)
+         {
+             /* destroy the old Mac window */
+             destroy_cocoa_window(data);
++        }
++        else if (keep_layered_popup)
++        {
++            /* A layered popup keeps its native surface after SetParent.  Attach it
++             * to the native parent as well so fullscreen render surfaces cannot
++             * cover the popup even though Win32 intentionally retains WS_POPUP. */
++            macdrv_set_cocoa_parent_window(data->cocoa_window, parent_window);
+         }
+     }
+     else  /* new top level window */
+@@ -2122,7 +2148,58 @@
+         if (data->cocoa_window && data->on_screen)
+             sync_window_position(data, SWP_NOZORDER | SWP_NOACTIVATE, NULL);
+         release_win_data(data);
++    }
++}
++
++
++/***********************************************************************
++ *              find_graceful_close_window
++ */
++static HWND find_graceful_close_window(void)
++{
++    HWND foreground = NtUserGetForegroundWindow(), root, fallback = 0;
++    DWORD current_process = GetCurrentProcessId(), process_id;
++    ULONG count = 128, i;
++    HWND *windows;
++    NTSTATUS status;
++    LONG style, ex_style;
++
++    if (foreground && NtUserGetWindowThread(foreground, &process_id) &&
++        process_id == current_process &&
++        (root = NtUserGetAncestor(foreground, GA_ROOT)) &&
++        root != NtUserGetDesktopWindow() && NtUserIsWindowVisible(root))
++        return root;
++
++    for (;;)
++    {
++        if (!(windows = malloc(count * sizeof(*windows)))) return 0;
++        status = NtUserBuildHwndList(0, 0, FALSE, TRUE, 0, count, windows, &count);
++        if (!status) break;
++        free(windows);
++        if (status != STATUS_BUFFER_TOO_SMALL) return 0;
+     }
++
++    for (i = 0; i < count && windows[i] != HWND_BOTTOM; i++)
++    {
++        if (!NtUserGetWindowThread(windows[i], &process_id) || process_id != current_process)
++            continue;
++        if (!(root = NtUserGetAncestor(windows[i], GA_ROOT)) ||
++            root == NtUserGetDesktopWindow() || !NtUserIsWindowVisible(root))
++            continue;
++
++        style = NtUserGetWindowLongW(root, GWL_STYLE);
++        ex_style = NtUserGetWindowLongW(root, GWL_EXSTYLE);
++        if (style & WS_CHILD) continue;
++        if (!(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)))
++        {
++            fallback = root;
++            break;
++        }
++        if (!fallback) fallback = root;
++    }
++
++    free(windows);
++    return fallback;
+ }
+ 
+ 
+@@ -2134,11 +2211,30 @@
+ void macdrv_app_quit_requested(const macdrv_event *event)
+ {
+     struct app_quit_request_params params = {.dispatch = {.callback = app_quit_request_callback}};
++    const char *marker;
++    HWND close_window;
++    FILE *file;
+     void *ret_ptr;
+     ULONG ret_len;
+ 
+     TRACE("reason %d\n", event->app_quit_requested.reason);
+ 
++    if (event->app_quit_requested.reason == QUIT_REASON_NONE &&
++        getenv("WINE_MAC_GRACEFUL_APP_QUIT") &&
++        (close_window = find_graceful_close_window()))
++    {
++        if ((marker = getenv("WINE_MAC_GRACEFUL_APP_QUIT_MARKER")) &&
++            (file = fopen(marker, "w")))
++        {
++            fputs("SC_CLOSE\n", file);
++            fclose(file);
++        }
++        TRACE("posting SC_CLOSE to %p instead of terminating process\n", close_window);
++        NtUserPostMessage(close_window, WM_SYSCOMMAND, SC_CLOSE, 0);
++        macdrv_quit_reply(FALSE);
++        return;
++    }
++
+     if (event->app_quit_requested.reason == QUIT_REASON_LOGOUT)
+         params.flags = ENDSESSION_LOGOFF;
+ 
+--- a/programs/winedbg/tgt_active.c
++++ b/programs/winedbg/tgt_active.c
+@@ -35,6 +35,57 @@
+ static char*            dbg_last_cmd_line;
+ static struct be_process_io be_process_active_io;
+ 
++BOOL dbg_is_azur_sdk_browser_graceful_exit(void)
++{
++    WCHAR marker[1024], image[MAX_PATH];
++    const WCHAR *name;
++    DWORD length;
++    HANDLE process;
++    BOOL match = FALSE;
++
++    if (!GetEnvironmentVariableW(L"WINE_AZUR_IGNORE_SDK_BROWSER_EXIT_BREAKPOINT", marker,
++                                 ARRAY_SIZE(marker)))
++        return FALSE;
++    length = GetEnvironmentVariableW(L"WINE_AZUR_GRACEFUL_EXIT_MARKER", marker,
++                                     ARRAY_SIZE(marker));
++    if (!length || length >= ARRAY_SIZE(marker) ||
++        GetFileAttributesW(marker) == INVALID_FILE_ATTRIBUTES)
++        return FALSE;
++
++    process = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, dbg_curr_pid);
++    if (!process) return FALSE;
++    if (GetProcessImageFileNameW(process, image, ARRAY_SIZE(image)))
++    {
++        name = wcsrchr(image, '\\');
++        name = name ? name + 1 : image;
++        match = !wcsicmp(name, L"manjuu_sdk_browser.exe");
++    }
++    CloseHandle(process);
++    return match;
++}
++
++static BOOL is_azur_sdk_browser_exit_breakpoint(void)
++{
++    IMAGEHLP_MODULEW64 module = {.SizeOfStruct = sizeof(module)};
++    EXCEPTION_RECORD *record;
++    BYTE instruction;
++    SIZE_T read;
++
++    if (!dbg_is_azur_sdk_browser_graceful_exit() || !dbg_curr_process || !dbg_curr_thread ||
++        !dbg_curr_thread->in_exception)
++        return FALSE;
++
++    record = &dbg_curr_thread->excpt_record;
++    if (record->ExceptionCode != EXCEPTION_BREAKPOINT ||
++        !ReadProcessMemory(dbg_curr_process->handle, record->ExceptionAddress,
++                           &instruction, sizeof(instruction), &read) ||
++        read != sizeof(instruction) || instruction != 0xcc ||
++        !SymGetModuleInfoW64(dbg_curr_process->handle, (DWORD_PTR)record->ExceptionAddress, &module))
++        return FALSE;
++
++    return !wcsicmp(module.ModuleName, L"ntdll") || !wcsicmp(module.ModuleName, L"ntdll.dll");
++}
++
+ static void dbg_init_current_process(void)
+ {
+ }
+@@ -955,6 +1006,14 @@
+         dbg_printf("Couldn't get first exception for process %04lx %ls%s.\n"
+                    "No backtrace available\n",
+                    dbg_curr_pid, dbg_curr_process->imageName, dbg_curr_process->is_wow64 ? " (WOW64)" : "");
++    }
++
++    if (first_exception && is_azur_sdk_browser_exit_breakpoint())
++    {
++        dbg_printf("Ignoring known manjuu_sdk_browser.exe shutdown breakpoint.\n");
++        CloseHandle(input);
++        dbg_curr_process->process_io->close_process(dbg_curr_process, TRUE);
++        return start_ok;
+     }
+ 
+     dbg_interactiveP = TRUE;
+--- a/dlls/msvcrt/exit.c
++++ b/dlls/msvcrt/exit.c
+@@ -225,6 +225,69 @@
+   mbstowcs(messageW, message, 1024);
+ 
+   DoMessageBoxW(leadW, messageW);
++}
++
++static BOOL azur_sdk_browser_parent_exited(void)
++{
++  static const wchar_t parent_option[] = L"--parent-pid";
++  const wchar_t *command_line = GetCommandLineW(), *start = command_line, *value;
++  HANDLE parent;
++  DWORD parent_id, wait_result;
++  unsigned int i;
++
++  for (; *command_line; command_line++)
++  {
++    if (command_line != start && command_line[-1] != L' ' &&
++        command_line[-1] != L'\t' && command_line[-1] != L'"')
++      continue;
++    for (i = 0; parent_option[i] && command_line[i] == parent_option[i]; i++);
++    if (parent_option[i]) continue;
++
++    value = command_line + i;
++    if (*value == L'=') value++;
++    else if (*value != L' ' && *value != L'\t') continue;
++    while (*value == L' ' || *value == L'\t') value++;
++    if (*value < L'0' || *value > L'9') return FALSE;
++
++    parent_id = 0;
++    while (*value >= L'0' && *value <= L'9')
++      parent_id = parent_id * 10 + *value++ - L'0';
++    if (!parent_id) return FALSE;
++
++    parent = OpenProcess(SYNCHRONIZE, FALSE, parent_id);
++    if (!parent) return GetLastError() == ERROR_INVALID_PARAMETER;
++    wait_result = WaitForSingleObject(parent, 0);
++    CloseHandle(parent);
++    return wait_result == WAIT_OBJECT_0;
++  }
++  return FALSE;
++}
++
++static BOOL suppress_azur_sdk_browser_purecall(int errnum)
++{
++  static const wchar_t process_name[] = L"manjuu_sdk_browser.exe";
++  const wchar_t *name, *basename;
++  wchar_t enabled[2];
++  unsigned int i;
++
++  if (errnum != 25 ||
++      GetEnvironmentVariableW(L"WINE_AZUR_SUPPRESS_SDK_BROWSER_PURECALL", enabled,
++                              ARRAY_SIZE(enabled)) != 1 ||
++      enabled[0] != L'1' || !MSVCRT__wpgmptr)
++    return FALSE;
++
++  basename = MSVCRT__wpgmptr;
++  for (name = basename; *name; name++)
++    if (*name == L'\\' || *name == L'/') basename = name + 1;
++
++  for (i = 0; process_name[i]; i++)
++  {
++    wchar_t ch = basename[i];
++
++    if (ch >= L'A' && ch <= L'Z') ch += L'a' - L'A';
++    if (ch != process_name[i]) return FALSE;
++  }
++  return !basename[i] && azur_sdk_browser_parent_exited();
+ }
+ 
+ /*********************************************************************
+@@ -234,6 +297,13 @@
+ {
+   TRACE("(%d)\n", errnum);
+ 
++  if (suppress_azur_sdk_browser_purecall(errnum))
++  {
++    WARN("terminating Azur Promilia SDK browser after an exit-time pure virtual call\n");
++    _aexit_rtn(255);
++    return;
++  }
++
+   if ((MSVCRT_error_mode == _OUT_TO_MSGBOX) ||
+      ((MSVCRT_error_mode == _OUT_TO_DEFAULT) && (MSVCRT_app_type == 2)))
+   {

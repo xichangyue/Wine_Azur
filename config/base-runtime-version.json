@@ -1,0 +1,58 @@
+{
+  "version": "0.1.0-private",
+  "product": "Wine_Azur",
+  "scope": "Azur Promilia isolated Wine runtime with DXMT coherent event completion and native updater restart bridge",
+  "runtime_relative": "runtime/Wine Devel.app/Contents/Resources/wine",
+  "pins": {
+    "bin/wine": "14b1fe57c9aabf12419948a1f8670b1ad0eae1b8346ff4388a9bdc8313d08463",
+    "bin/wineserver": "33f7a18bf0f0fbfc434a73b74891c10f43fa4318672d33a9f0308dfbb458d50a",
+    "lib/wine/x86_64-unix/winemac.so": "f1a0bb7708ee00d41b50273000f0bb5ce6b7e5ee265843f8406eb2bcef9b8e13",
+    "lib/wine/x86_64-unix/winemetal.so": "0b55fdd8e7e97986917380d5dd4e49029bebbd6992e8951ea2613ff37303daea",
+    "lib/wine/x86_64-windows/winedbg.exe": "a34065b87afb469f27c41962734d36b9b0458b1131aac6e9240a033d2426a9a4",
+    "lib/wine/x86_64-windows/ucrtbase.dll": "b4e80dab60acb6817fc34b1d648256a45d7484d851035bcc590c11aa619898f6",
+    "lib/wine/x86_64-windows/ntoskrnl.exe": "aba45fe9de6cc9311baac5c14b3449a0c0765aea84f1b4e57646f2cf525e90ba",
+    "lib/wine/x86_64-windows/wineboot.exe": "19b488b884fe863517259b2896d9f372eb6811f7c44922892e3d4e9aa57ce1c5",
+    "lib/wine/x86_64-windows/kernel32.dll": "a1a37761b1ca5c302c058d5243846de1eb4a9f774d47fea3d87a7219d8ab0421",
+    "lib/wine/x86_64-windows/lsass.exe": "29d875bb34da7d101f90b33856f46014ebd70196b379e84861135c3e28e3aa3a",
+    "lib/wine/x86_64-windows/sechost.dll": "dc7887dae70a2f530b383b37ea901bd96a897fa52b90bbcf6d33a96e82a821d5",
+    "lib/wine/x86_64-windows/secur32.dll": "8d4de6b5bc01263f2a65ceacb6fd544f3b1335c36cbee189d598f2b20b4f3e5f",
+    "lib/wine/x86_64-windows/msv1_0.dll": "f21af6eb6843c56fdbe3ebf9a78c4e3133b76d2d75a0dcf26d7624d77852efcd",
+    "lib/wine/x86_64-unix/msv1_0.so": "7ccfbd38afa85cebafe28366334627c3bcf541bd89681fd87acdb4234c673e43",
+    "lib/wine/x86_64-windows/d3d11.dll": "a734ae988c0756fbe5390bba0b4f8551d32274ae12082c7852f32974bdd4d794",
+    "lib/wine/x86_64-windows/dxgi.dll": "57e42ec06b700c97e327f0610aacc383c47c7d7c71b523abc490c9c5a4238670",
+    "lib/wine/x86_64-windows/winemetal.dll": "799dce229dd487e2effab3435956b7f10cbb31709e80f30b7028ae73b6dff5a5",
+    "share/wine/wine.inf": "d1248be104eeb27fed9c1ed3849f46e28768fed24da6e9d7c72fce450a9cd409",
+    "lib/libMoltenVK.dylib": "b8a7cdde32010a3cfb93f4e20db8a020d0ef706e2a21241760b2bc98d4ef7561",
+    "lib/wine/x86_64-unix/ntdll.so": "ce1dd114567eedc132477a022d7553c8b918132ff953fe423cf82b9c72107df0",
+    "lib/wine/x86_64-unix/secur32.so": "37828e4cafbaa146c4c55dbbb74a2e3a784bf58cbf6cfee3d84b4853669f53f9",
+    "lib/libgnutls.30.dylib": "bd77ffb9ed2485d543b3640c458d2c6646eeca47c13f8f4b5a6a77edbfdf6200"
+  },
+  "paired_pe": [
+    "ntoskrnl.exe",
+    "wineboot.exe",
+    "kernel32.dll",
+    "lsass.exe",
+    "sechost.dll",
+    "secur32.dll",
+    "msv1_0.dll",
+    "d3d11.dll",
+    "dxgi.dll",
+    "winemetal.dll",
+    "ucrtbase.dll"
+  ],
+  "graphics": {
+    "api": "Direct3D 11 via DXMT and Metal",
+    "dxmt_repository": "https://github.com/3Shain/dxmt",
+    "dxmt_pull_request": 251,
+    "dxmt_workflow_run": 42577539660,
+    "dxmt_head": "8c928226eb7e369db5a590112c45106a395ef1a4",
+    "coherent_event_commit": "cedbd056d2866b6d46f8938ad935f03eed6c1e60",
+    "configuration": "d3d11.coherentEventCompletion = True"
+  },
+  "isolation": {
+    "marker": ".azur-promilia-installer-v1",
+    "default_install": "~/Games/Wine Azur Promilia",
+    "windows_root": "C:\\AzurPromilia",
+    "shares_mutable_state_with_endfield": false
+  }
+}

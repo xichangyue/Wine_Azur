@@ -1,0 +1,5 @@
+# Generated diffs preserve upstream whitespace needed to reconstruct source.
+patches/*.patch -whitespace
+# Keep verbatim upstream license formatting.
+third_party/licenses/** -whitespace
+third_party/bin/7zz binary

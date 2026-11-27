@@ -1,0 +1,54 @@
+diff --git a/dlls/kernelbase/process.c b/dlls/kernelbase/process.c
+index 25b3f4f..631cdf4 100644
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -502,6 +502,35 @@ done:
+     return ret;
+ }
+ 
++static WCHAR *append_azur_unity_graphics_mode( const WCHAR *app_name, WCHAR *cmd_line )
++{
++    static const WCHAR exe_name[] = L"AzurPromilia.exe";
++    static const WCHAR variable[] = L"WINE_AZUR_UNITY_GRAPHICS_MODE";
++    const WCHAR *append = NULL, *basename;
++    WCHAR mode[16], *new_cmd;
++    DWORD len;
++
++    if (!app_name || !cmd_line) return cmd_line;
++    basename = app_name + wcslen( app_name );
++    while (basename > app_name && basename[-1] != '/' && basename[-1] != '\\') basename--;
++    if (wcsicmp( basename, exe_name )) return cmd_line;
++    if (wcsstr( cmd_line, L"-force-gfx-st" ) || wcsstr( cmd_line, L"-force-gfx-direct" )) return cmd_line;
++
++    len = GetEnvironmentVariableW( variable, mode, ARRAY_SIZE(mode) );
++    if (!len || len >= ARRAY_SIZE(mode)) return cmd_line;
++    if (!wcsicmp( mode, L"st" )) append = L" -force-gfx-st";
++    else if (!wcsicmp( mode, L"direct" )) append = L" -force-gfx-direct";
++    else return cmd_line;
++
++    if (!(new_cmd = RtlAllocateHeap( GetProcessHeap(), 0,
++                                     sizeof(WCHAR) * (wcslen( cmd_line ) + wcslen( append ) + 1) )))
++        return cmd_line;
++    wcscpy( new_cmd, cmd_line );
++    wcscat( new_cmd, append );
++    FIXME( "AZUR: appending %s to %s.\n", debugstr_w(append), debugstr_w(app_name) );
++    return new_cmd;
++}
++
+ /**********************************************************************
+  *           CreateProcessInternalW   (kernelbase.@)
+  */
+@@ -543,6 +572,13 @@ BOOL WINAPI DECLSPEC_HOTPATCH CreateProcessInternalW( HANDLE token, const WCHAR
+         app_name = name;
+     }
+ 
++    p = append_azur_unity_graphics_mode( app_name, tidy_cmdline );
++    if (p != tidy_cmdline)
++    {
++        if (tidy_cmdline != cmd_line) HeapFree( GetProcessHeap(), 0, tidy_cmdline );
++        tidy_cmdline = p;
++    }
++
+     /* Warn if unsupported features are used */
+ 
+     if (flags & (IDLE_PRIORITY_CLASS | HIGH_PRIORITY_CLASS | REALTIME_PRIORITY_CLASS |

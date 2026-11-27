@@ -1,0 +1,173 @@
+--- a/server/file.h
++++ b/server/file.h
+@@ -248,6 +248,7 @@
+                                            int is_system );
+ extern obj_handle_t async_handoff( struct async *async, data_size_t *result, int force_blocking );
+ extern void queue_async( struct async_queue *queue, struct async *async );
++extern void async_queue_rebind_fd( struct async_queue *queue, struct fd *old_fd, struct fd *new_fd );
+ extern void async_set_timeout( struct async *async, timeout_t timeout, unsigned int status );
+ extern void async_set_result( struct object *obj, unsigned int status, apc_param_t total );
+ extern void async_set_completion_callback( struct async *async, async_completion_callback func, void *private );
+--- a/server/async.c
++++ b/server/async.c
+@@ -239,7 +239,7 @@
+          * files). the client should not fill the IOSB in this case; pass it as
+          * NULL to communicate that.
+          * note that we check the IOSB status and not the initial status */
+-        if (NT_ERROR( status ) && (!is_fd_overlapped( async->fd ) || !async->pending))
++        if (NT_ERROR( status ) && (!async->fd || !is_fd_overlapped( async->fd ) || !async->pending))
+             data.async_io.sb = 0;
+         else
+             data.async_io.sb = async->data.iosb;
+@@ -280,6 +280,20 @@
+         async_terminate( async, STATUS_HANDLES_CLOSED );
+         async->queue = NULL;
+         release_object( &async->obj );
++    }
++}
++
++/* Rebind weak async->fd pointers when an object replaces its fd without
++ * destroying the queues that own the async requests. */
++void async_queue_rebind_fd( struct async_queue *queue, struct fd *old_fd, struct fd *new_fd )
++{
++    struct async *async;
++
++    if (!queue || !old_fd || old_fd == new_fd) return;
++
++    LIST_FOR_EACH_ENTRY( async, &queue->queue, struct async, queue_entry )
++    {
++        if (async->fd == old_fd) async->fd = new_fd;
+     }
+ }
+ 
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -1609,8 +1609,20 @@
+ void set_fd_events( struct fd *fd, int events )
+ {
+     int user = fd->poll_index;
+-    assert( poll_users[user] == fd );
++
++    if (user < 0 || user >= nb_users || poll_users[user] != fd)
++    {
++        static unsigned int reported;
+ 
++        if (reported++ < 10)
++        {
++            fprintf( stderr, "wineserver: set_fd_events: stale poll slot %d"
++                     " for fd %p (events=%d)\n", user, fd, events );
++            fflush( stderr );
++        }
++        return;
++    }
++
+     set_fd_epoll_events( fd, user, events );
+ 
+     if (events == -1)  /* stop waiting on this fd completely */
+@@ -2257,6 +2269,17 @@
+ 
+ void fd_reselect_async( struct fd *fd, struct async_queue *queue )
+ {
++    if (!fd || !fd->fd_ops)
++    {
++        static unsigned int reported;
++
++        if (reported++ < 10)
++        {
++            fprintf( stderr, "wineserver: fd_reselect_async: ignored invalid fd %p\n", fd );
++            fflush( stderr );
++        }
++        return;
++    }
+     if (fd->fd_ops->reselect_async) fd->fd_ops->reselect_async( fd, queue );
+     else default_fd_reselect_async( fd, queue );
+ }
+--- a/server/sock.c
++++ b/server/sock.c
+@@ -469,6 +469,7 @@
+ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async );
+ static void sock_cancel_async( struct fd *fd, struct async *async );
+ static void sock_reselect_async( struct fd *fd, struct async_queue *queue );
++static void sock_rebind_async_fds( struct sock *sock, struct fd *old_fd, struct fd *new_fd );
+ 
+ static int accept_into_socket( struct sock *sock, struct sock *acceptsock );
+ static struct sock *accept_socket( struct sock *sock );
+@@ -801,7 +802,10 @@
+ 
+ static void sock_reselect( struct sock *sock )
+ {
+-    int ev = sock_get_poll_events( sock->fd );
++    int ev;
++
++    if (!sock || !sock->fd || !sock->type) return;
++    ev = sock_get_poll_events( sock->fd );
+ 
+     if (debug_level)
+         fprintf(stderr,"sock_reselect(%p): new mask %x\n", sock, ev);
+@@ -2032,11 +2036,17 @@
+ 
+     if (sock->fd)
+     {
+-        options = get_fd_options( sock->fd );
+-        release_object( sock->fd );
+-    }
++        struct fd *old_fd = sock->fd;
++        struct fd *new_fd;
+ 
+-    if (!(sock->fd = create_anonymous_fd( &sock_fd_ops, sockfd, &sock->obj, options )))
++        options = get_fd_options( old_fd );
++        if (!(new_fd = create_anonymous_fd( &sock_fd_ops, sockfd, &sock->obj, options )))
++            return -1;
++        sock_rebind_async_fds( sock, old_fd, new_fd );
++        release_object( old_fd );
++        sock->fd = new_fd;
++    }
++    else if (!(sock->fd = create_anonymous_fd( &sock_fd_ops, sockfd, &sock->obj, options )))
+     {
+         return -1;
+     }
+@@ -2133,6 +2143,35 @@
+     sock->reported_events &= ~AFD_POLL_ACCEPT;
+     sock_reselect( sock );
+     return acceptsock;
++}
++
++/* Socket objects keep their own async queues while init_socket() and
++ * accept_into_socket() replace sock->fd. queue_async() stores a weak fd
++ * pointer, so update those pointers before the old fd can be destroyed. */
++static void sock_rebind_async_fds( struct sock *sock, struct fd *old_fd, struct fd *new_fd )
++{
++    static const char marker[] __attribute__((used)) =
++        "ENDFIELD-LAB: sock async fd rebind";
++    static int diagnostics = -1;
++    static unsigned int reported;
++
++    (void)marker;
++    if (!sock || !old_fd || old_fd == new_fd) return;
++
++    if (diagnostics == -1) diagnostics = getenv( "WINE_AZUR_FD_DIAGNOSTICS" ) != NULL;
++    if (diagnostics && reported++ < 10)
++    {
++        fprintf( stderr, "wineserver: sock async fd rebind sock=%p old=%p new=%p\n",
++                 sock, old_fd, new_fd );
++        fflush( stderr );
++    }
++
++    async_queue_rebind_fd( &sock->read_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->write_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->ifchange_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->accept_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->connect_q, old_fd, new_fd );
++    async_queue_rebind_fd( &sock->poll_q, old_fd, new_fd );
+ }
+ 
+ static int accept_into_socket( struct sock *sock, struct sock *acceptsock )
+@@ -2178,6 +2217,7 @@
+     acceptsock->deferred = NULL;
+     acceptsock->connect_time = current_time;
+     fd_copy_completion( acceptsock->fd, newfd );
++    sock_rebind_async_fds( acceptsock, acceptsock->fd, newfd );
+     release_object( acceptsock->fd );
+     acceptsock->fd = newfd;
+ 
+

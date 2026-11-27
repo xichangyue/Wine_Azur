@@ -1,0 +1,17 @@
+{
+  "name": "dxmt-coherent-event-pr251",
+  "purpose": "Reduce D3D11 event ordering ambiguity and Metal shared-event pressure without disabling multithreaded rendering.",
+  "upstream_repository": "https://github.com/3Shain/dxmt",
+  "upstream_pull_request": 251,
+  "workflow_run": 42577539660,
+  "workflow_head_sha": "8c928226eb7e369db5a590112c45106a395ef1a4",
+  "coherent_event_commit": "cedbd056d2866b6d46f8938ad935f03eed6c1e60",
+  "artifact": "clang-release-x86_64-windows-cross",
+  "configuration": "d3d11.coherentEventCompletion = True",
+  "modules": {
+    "lib/wine/x86_64-windows/d3d11.dll": "a734ae988c0756fbe5390bba0b4f8551d32274ae12082c7852f32974bdd4d794",
+    "lib/wine/x86_64-windows/dxgi.dll": "57e42ec06b700c97e327f0610aacc383c47c7d7c71b523abc490c9c5a4238670",
+    "lib/wine/x86_64-windows/winemetal.dll": "799dce229dd487e2effab3435956b7f10cbb31709e80f30b7028ae73b6dff5a5",
+    "lib/wine/x86_64-unix/winemetal.so": "0b55fdd8e7e97986917380d5dd4e49029bebbd6992e8951ea2613ff37303daea"
+  }
+}
