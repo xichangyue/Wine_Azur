@@ -4,7 +4,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 BASE_ARCHIVE="$1"
 OUTPUT="$2"
-VERSION="${3:-0.1.0-private}"
+VERSION="${3:-0.1.1-preview}"
 BASE_NAME="Wine-11.16-Endfield-v0.4.2-private.3-source"
 TARGET_NAME="Wine-11.16-Azur-$VERSION-source"
 BASE_SHA256="4b18e67ee865918dc8be22fc13a29d2b2ce10b676e23360111f5512e5fd79f57"

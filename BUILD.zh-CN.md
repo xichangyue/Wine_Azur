@@ -4,17 +4,17 @@
 `runtime-manifest.json` 的 Wine 运行库目录。
 
 ```bash
-tools/package-recovery.sh /path/to/frozen /path/to/payload v0.1.0-private
-tools/build-installer.sh /path/to/payload /path/to/output v0.1.0-private
-tools/package-wine-source.sh /path/to/inherited-wine-source.tar.xz /path/to/output 0.1.0-private
+tools/package-recovery.sh /path/to/frozen /path/to/payload v0.1.1-preview
+tools/build-installer.sh /path/to/payload /path/to/output v0.1.1-preview
+tools/package-wine-source.sh /path/to/inherited-wine-source.tar.xz /path/to/output 0.1.1-preview
 ```
 
-第一步逐项校验固定运行库后生成 `Wine_Azur-Recovery-v0.1.0-private.tar.xz`；第二步编译
+第一步逐项校验固定运行库后生成 `Wine_Azur-Recovery-v0.1.1-preview.tar.xz`；第二步编译
 原生安装器与更新重启组件，嵌入 Recovery，签名并生成
-`Wine_Azur-Installer-0.1.0-private.zip`。
+`Wine_Azur-Installer-0.1.1-preview.zip`。
 
 第三步校验固定的继承 Wine 源码附件、应用本项目累计补丁，并生成包含完整源码树、历史
-变体、构建记录和逐文件校验的 `Wine-11.16-Azur-0.1.0-private-source.tar.xz`。
+变体、构建记录和逐文件校验的 `Wine-11.16-Azur-0.1.1-preview-source.tar.xz`。
 
 游戏、官方启动器、prefix、账号与个人缓存不属于构建输入。
 

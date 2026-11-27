@@ -175,7 +175,7 @@ if [ "$launcher_ready" = 1 ]; then
   official_version="$existing_version"
 else
   stage='提取官方启动器'
-  echo '正在读取用户提供的蓝色星原官方启动器……'
+  echo '正在读取蓝色星原官方启动器安装包……'
   seven="$RECOVERY/bin/7zz"
   [ "$(/usr/bin/shasum -a 256 "$seven" | /usr/bin/awk '{print $1}')" = 74b0910e50ea44d9760a57fada2192cfd530ba8bffbe7b47c412a464b796cabf ] ||
     fail '7-Zip 资源校验失败。'

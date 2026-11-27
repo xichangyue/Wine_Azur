@@ -1,9 +1,217 @@
 import AppKit
+import CryptoKit
 import Darwin
 
 private let manager = FileManager.default
 private let markerName = ".azur-promilia-installer-v1"
 private let acceptedLaunchModes = ["Launcher", "Diagnose"]
+private let installerVersion = "0.1.1-preview"
+private let officialInfoURL = URL(string: "https://api-grp.manjuu.com/activity/web/download/info?gameId=35")!
+private let officialSiteURL = "https://azurpromilia.manjuu.com/"
+private let officialDownloadMinimumBytes: Int64 = 1024 * 1024
+private let officialDownloadMaximumBytes: Int64 = 512 * 1024 * 1024
+
+private struct OfficialDownloadInfo: Decodable {
+    struct DownloadData: Decodable {
+        let nativeLauncherDownloadUrl: String
+    }
+
+    let code: Int
+    let data: DownloadData?
+}
+
+func officialInfoRequest(now: Date = Date()) -> URLRequest {
+    let timestamp = String(Int64(ceil(now.timeIntervalSince1970 * 1000)))
+    let digest = Insecure.MD5.hash(data: Data((timestamp + "gameId=35").utf8))
+    let sign = digest.map { String(format: "%02x", $0) }.joined()
+    var request = URLRequest(url: officialInfoURL, cachePolicy: .reloadIgnoringLocalCacheData,
+                             timeoutInterval: 20)
+    request.httpMethod = "GET"
+    request.setValue("350010", forHTTPHeaderField: "grp-app-id")
+    request.setValue("C000", forHTTPHeaderField: "grp-channel-code")
+    request.setValue("SC000", forHTTPHeaderField: "grp-sub-channel-code")
+    request.setValue("", forHTTPHeaderField: "device-id")
+    request.setValue(timestamp, forHTTPHeaderField: "timestamp")
+    request.setValue(sign, forHTTPHeaderField: "sign")
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    request.setValue(officialSiteURL, forHTTPHeaderField: "Origin")
+    request.setValue(officialSiteURL, forHTTPHeaderField: "Referer")
+    request.setValue("Wine_Azur/\(installerVersion)", forHTTPHeaderField: "User-Agent")
+    return request
+}
+
+func validatedOfficialLauncherURL(_ url: URL) throws -> URL {
+    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          components.scheme?.lowercased() == "https",
+          components.host?.lowercased() == "syncstation.manjuu.com",
+          components.port == nil, components.user == nil, components.password == nil,
+          components.query == nil, components.fragment == nil else {
+        throw failure("官方接口返回了不受信任的下载地址。")
+    }
+    let pattern = #"^/azurpromilia/launcher/c000/[A-Za-z0-9_-]+/AzurPromilia_manjuu_installer_[0-9]+(?:\.[0-9]+){1,3}_35_SC000_[0-9]+\.exe$"#
+    guard components.percentEncodedPath.range(of: pattern, options: .regularExpression) != nil else {
+        throw failure("官方接口返回的 Windows 启动器路径不符合预期。")
+    }
+    return url
+}
+
+func decodeOfficialLauncherURL(_ data: Data) throws -> URL {
+    let response: OfficialDownloadInfo
+    do {
+        response = try JSONDecoder().decode(OfficialDownloadInfo.self, from: data)
+    } catch {
+        throw failure("无法解析官网返回的下载信息。")
+    }
+    guard response.code == 0,
+          let text = response.data?.nativeLauncherDownloadUrl,
+          let url = URL(string: text) else {
+        throw failure("官网暂未提供可用的 Windows 启动器下载地址。")
+    }
+    return try validatedOfficialLauncherURL(url)
+}
+
+final class OfficialLauncherDownloader: NSObject, URLSessionDownloadDelegate, URLSessionTaskDelegate {
+    typealias ProgressHandler = (_ downloaded: Int64, _ total: Int64) -> Void
+    typealias CompletionHandler = (Result<URL, Error>) -> Void
+
+    private let progressHandler: ProgressHandler
+    private var completionHandler: CompletionHandler?
+    private var session: URLSession?
+    private var task: URLSessionTask?
+    private var temporaryDirectory: URL?
+    private let finishLock = NSLock()
+    private var didFinish = false
+    private var lastReportedBytes: Int64 = 0
+
+    init(progress: @escaping ProgressHandler, completion: @escaping CompletionHandler) {
+        progressHandler = progress
+        completionHandler = completion
+        super.init()
+    }
+
+    func start() {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 60 * 60
+        let queue = OperationQueue()
+        queue.name = "io.wineazur.official-download"
+        queue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
+        self.session = session
+        let metadata = session.dataTask(with: officialInfoRequest()) { [weak self] data, response, error in
+            guard let self else { return }
+            do {
+                if let error { throw error }
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                    throw failure("获取官网下载信息失败。")
+                }
+                guard let data, data.count <= 1024 * 1024 else {
+                    throw failure("官网返回的下载信息无效。")
+                }
+                try self.beginDownload(from: decodeOfficialLauncherURL(data))
+            } catch {
+                self.finish(.failure(error))
+            }
+        }
+        metadata.taskDescription = "metadata"
+        task = metadata
+        metadata.resume()
+    }
+
+    func cancel() {
+        task?.cancel()
+        finish(.failure(failure("已取消官方启动器下载。")))
+    }
+
+    private func beginDownload(from url: URL) throws {
+        let directory = manager.temporaryDirectory
+            .appendingPathComponent("WineAzurOfficial-\(UUID().uuidString)", isDirectory: true)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        temporaryDirectory = directory
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 60)
+        request.setValue(officialSiteURL, forHTTPHeaderField: "Referer")
+        request.setValue("Wine_Azur/\(installerVersion)", forHTTPHeaderField: "User-Agent")
+        let download = session!.downloadTask(with: request)
+        download.taskDescription = "launcher"
+        task = download
+        download.resume()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        guard task.taskDescription == "launcher", let url = request.url,
+              (try? validatedOfficialLauncherURL(url)) != nil else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        guard totalBytesWritten == totalBytesExpectedToWrite ||
+                totalBytesWritten - lastReportedBytes >= 1024 * 1024 else { return }
+        lastReportedBytes = totalBytesWritten
+        progressHandler(totalBytesWritten, totalBytesExpectedToWrite)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        do {
+            guard let response = downloadTask.response as? HTTPURLResponse,
+                  response.statusCode == 200,
+                  let finalURL = response.url,
+                  (try? validatedOfficialLauncherURL(finalURL)) != nil else {
+                throw failure("官方启动器下载失败或发生了不受信任的跳转。")
+            }
+            let values = try location.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            let size = Int64(values.fileSize ?? 0)
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  size >= officialDownloadMinimumBytes, size <= officialDownloadMaximumBytes else {
+                throw failure("官方启动器文件大小或类型无效。")
+            }
+            let handle = try FileHandle(forReadingFrom: location)
+            let magic = try handle.read(upToCount: 2)
+            try handle.close()
+            guard magic == Data([0x4d, 0x5a]) else {
+                throw failure("官方下载文件不是有效的 Windows EXE。")
+            }
+            guard let directory = temporaryDirectory else { throw failure("下载临时目录丢失。") }
+            let destination = directory.appendingPathComponent(finalURL.lastPathComponent)
+            try manager.moveItem(at: location, to: destination)
+            finish(.success(destination))
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { finish(.failure(error)) }
+    }
+
+    private func finish(_ result: Result<URL, Error>) {
+        finishLock.lock()
+        guard !didFinish else { finishLock.unlock(); return }
+        didFinish = true
+        let completion = completionHandler
+        completionHandler = nil
+        finishLock.unlock()
+        if case .failure = result, let directory = temporaryDirectory {
+            try? manager.removeItem(at: directory)
+        }
+        session?.finishTasksAndInvalidate()
+        session = nil
+        completion?(result)
+    }
+}
 
 func installFailureSummary(log: URL, exitCode: Int32) -> String {
     let data: Data
@@ -201,6 +409,8 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate, NSText
     var controls: [NSControl] = []
     var busy = false
     var worker: Process?
+    var officialDownloader: OfficialLauncherDownloader?
+    var downloadedInstaller: URL?
     var lastLog: URL?
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -255,8 +465,8 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate, NSText
         stack.setCustomSpacing(20, after: stack.arrangedSubviews.last!)
 
         _ = label("2. 官方 Windows 启动器安装包", bold: true)
-        exe.placeholderString = "选择官网下载的 AzurPromilia_*_installer_*.exe"
-        let choose = NSButton(title: "选择 EXE…", target: self, action: #selector(pickEXE))
+        exe.placeholderString = "留空则自动从官网下载当前 Windows 版本"
+        let choose = NSButton(title: "选择本地 EXE…", target: self, action: #selector(pickEXE))
         pathRow(exe, button: choose, in: stack)
         sourceNote.font = .systemFont(ofSize: 12)
         sourceNote.textColor = .secondaryLabelColor
@@ -326,8 +536,8 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate, NSText
         }
         let launcherExists = isManaged(root) && hasOfficialLauncher(root)
         sourceNote.stringValue = launcherExists
-            ? "已找到官方启动器，本次更新可留空，无需重新下载 EXE。"
-            : "新安装或缺少官方启动器时需要 EXE。请选择官网下载的安装包，不是已安装的 launcher.exe。"
+            ? "已找到官方启动器，本次更新可留空。如需重装，也可选择本地官方 EXE。"
+            : "留空时安装器会直接从官网获取当前 Windows 启动器；也可手动选择已下载的官方 EXE。"
     }
 
     func controlTextDidChange(_ obj: Notification) { if !busy { refreshDestination() } }
@@ -370,14 +580,59 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate, NSText
         let official = expandedPath(exe.stringValue)
         let existingLauncher = isManaged(URL(fileURLWithPath: root)) &&
             hasOfficialLauncher(URL(fileURLWithPath: root))
-        if !existingLauncher && official.isEmpty {
-            alert("请选择官方安装包", "此目录尚无官方启动器，请选择从官网下载的 Windows EXE 安装包。")
-            return
-        }
         if !official.isEmpty && (!official.lowercased().hasSuffix(".exe") || !manager.isReadableFile(atPath: official)) {
             alert("官方安装包不可读取", "请选择 Windows EXE 安装包，或粘贴不带引号的完整路径。已有官方启动器时可以留空。")
             return
         }
+        if !existingLauncher && official.isEmpty {
+            downloadAndInstall(root: root)
+        } else {
+            beginInstall(root: root, official: official)
+        }
+    }
+
+    func downloadAndInstall(root: String) {
+        setBusy(true)
+        progress.isIndeterminate = true
+        progress.startAnimation(nil)
+        status.stringValue = "正在向官网查询当前 Windows 启动器……"
+        let downloader = OfficialLauncherDownloader(progress: { [weak self] downloaded, total in
+            DispatchQueue.main.async {
+                guard let self, self.busy else { return }
+                if total > 0 {
+                    self.progress.stopAnimation(nil)
+                    self.progress.isIndeterminate = false
+                    self.progress.minValue = 0
+                    self.progress.maxValue = Double(total)
+                    self.progress.doubleValue = Double(downloaded)
+                    let received = ByteCountFormatter.string(fromByteCount: downloaded, countStyle: .file)
+                    let expected = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                    self.status.stringValue = "正在从官网下载官方 Windows 启动器……\(received) / \(expected)"
+                }
+            }
+        }, completion: { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.officialDownloader = nil
+                switch result {
+                case .success(let url):
+                    self.downloadedInstaller = url
+                    self.status.stringValue = "官方启动器下载完成，正在准备独立 Wine 环境……"
+                    self.beginInstall(root: root, official: url.path)
+                case .failure(let error):
+                    self.progress.stopAnimation(nil)
+                    self.progress.isIndeterminate = true
+                    self.setBusy(false)
+                    self.status.stringValue = "未能下载官方启动器。"
+                    alert("官网下载未完成", error.localizedDescription + "\n\n请检查网络后重试，或选择从 Windows 设备取得的官方 EXE 安装包。")
+                }
+            }
+        })
+        officialDownloader = downloader
+        downloader.start()
+    }
+
+    func beginInstall(root: String, official: String) {
         do {
             guard let resources = Bundle.main.resourceURL else { throw failure("安装器资源不完整。") }
             let logDirectory = manager.urls(for: .libraryDirectory, in: .userDomainMask)[0]
@@ -413,12 +668,15 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate, NSText
             }
             lastLog = log
             revealLog.isHidden = false
+            progress.stopAnimation(nil)
+            progress.isIndeterminate = true
             setBusy(true)
             status.stringValue = "正在检查安装目录与资源。升级会迁移用户环境，成功后自动清理旧版本；请勿拔出磁盘……"
             worker = p
             try p.run()
         } catch {
             worker = nil
+            cleanupDownloadedInstaller()
             setBusy(false)
             status.stringValue = "安装尚未开始。"
             alert("无法开始安装", error.localizedDescription)
@@ -433,6 +691,7 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate, NSText
 
     func finished(_ code: Int32, _ root: URL, _ log: URL) {
         worker = nil
+        cleanupDownloadedInstaller()
         setBusy(false)
         refreshDestination()
         guard code == 0 else {
@@ -460,6 +719,12 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate, NSText
         NSWorkspace.shared.open(root.appendingPathComponent("Apps/蓝色星原.app"))
     }
 
+    func cleanupDownloadedInstaller() {
+        guard let installer = downloadedInstaller else { return }
+        downloadedInstaller = nil
+        try? manager.removeItem(at: installer.deletingLastPathComponent())
+    }
+
     @objc func showLog() {
         if let log = lastLog { NSWorkspace.shared.activateFileViewerSelecting([log]) }
     }
@@ -473,6 +738,37 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate, NSText
 if CommandLine.arguments.dropFirst().first == "--with-lock" {
     exit(runWithLock(CommandLine.arguments))
 }
+
+#if INSTALLER_TESTS
+if CommandLine.arguments.dropFirst().first == "--validate-official-url" {
+    guard CommandLine.arguments.count == 3, let url = URL(string: CommandLine.arguments[2]) else {
+        fputs("用法：AzurPromiliaInstaller --validate-official-url URL\n", stderr)
+        exit(2)
+    }
+    do {
+        print(try validatedOfficialLauncherURL(url).absoluteString)
+        exit(0)
+    } catch {
+        fputs(error.localizedDescription + "\n", stderr)
+        exit(1)
+    }
+}
+
+if CommandLine.arguments.dropFirst().first == "--decode-official-response" {
+    guard CommandLine.arguments.count == 3 else {
+        fputs("用法：AzurPromiliaInstaller --decode-official-response JSON\n", stderr)
+        exit(2)
+    }
+    do {
+        let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))
+        print(try decodeOfficialLauncherURL(data).absoluteString)
+        exit(0)
+    } catch {
+        fputs(error.localizedDescription + "\n", stderr)
+        exit(1)
+    }
+}
+#endif
 
 if let mode = Bundle.main.object(forInfoDictionaryKey: "LaunchMode") as? String {
     do {

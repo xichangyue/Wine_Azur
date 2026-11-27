@@ -4,7 +4,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 FROZEN="$1"
 OUT="$2"
-VERSION="${3:-v0.1.0-private}"
+VERSION="${3:-v0.1.1-preview}"
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] ||
   { echo '版本号格式无效' >&2; exit 2; }
 FROZEN="$(cd "$FROZEN" && pwd)"
@@ -67,7 +67,7 @@ MIT and dependency licenses. Inherited MoltenVK/SPIRV-Cross components retain
 Apache-2.0 and their original dependency licenses. 7-Zip retains its upstream
 LGPL, BSD and unRAR terms. See licenses/ and these release source attachments:
 
-  Wine-11.16-Azur-0.1.0-private-source.tar.xz
+  Wine-11.16-Azur-${VERSION#v}-source.tar.xz
   dxmt-pr251-8c928226-source.tar.gz
   MoltenVK-1.4.2-Endfield-v0.4.2-private.1-source.tar.xz
   7z2603-src.tar.xz

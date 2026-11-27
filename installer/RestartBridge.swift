@@ -198,14 +198,16 @@ private func gameProcesses() -> [Int32] {
     task.arguments = ["-ww", "-axo", "uid=,pid=,comm="]
     task.standardOutput = pipe
     task.standardError = FileHandle.nullDevice
+    let data: Data
     do {
         try task.run()
+        data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else { return [] }
     } catch {
         return []
     }
-    let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    let text = String(decoding: data, as: UTF8.self)
     let currentUID = getuid()
     var result: [Int32] = []
     for line in text.components(separatedBy: .newlines) {

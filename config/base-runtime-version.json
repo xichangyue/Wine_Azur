@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0-private",
+  "version": "0.1.1-preview",
   "product": "Wine_Azur",
   "scope": "Azur Promilia isolated Wine runtime with DXMT coherent event completion and native updater restart bridge",
   "runtime_relative": "runtime/Wine Devel.app/Contents/Resources/wine",

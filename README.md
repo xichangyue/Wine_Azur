@@ -2,19 +2,21 @@
 
 Apple Silicon Mac 上运行《蓝色星原：旅谣》Windows 版的独立 Wine 兼容环境。
 
-## 0.1.0-private
+## 0.1.1-preview
 
 从 [Releases](https://github.com/xichangyue/Wine_Azur/releases) 下载
-`Wine_Azur-Installer-0.1.0-private.zip`，解压后打开“蓝色星原 Mac 安装器.app”。
+`Wine_Azur-Installer-0.1.1-preview.zip`，解压后打开“蓝色星原 Mac 安装器.app”。
 需要 Apple Silicon、macOS 26 或更新版本及 Rosetta 2。安装器为 ad-hoc 签名，未经过
 Apple 公证。
 
-安装时选择从游戏官网下载的 Windows 启动器 EXE。安装器只提取用户提供的官方文件，
-不会附带游戏、官方启动器、账号、Wine 前缀或个人缓存。完成后从“蓝色星原”入口打开
+新安装时可将 EXE 路径留空，安装器会直接通过游戏官网接口获取并下载当前
+Windows 启动器；也可选择已下载的官方 EXE。发布包不附带游戏、官方启动器、账号、
+Wine 前缀或个人缓存。完成后从“蓝色星原”入口打开
 官方启动器，在默认的 `C:\AzurPromilia\Game` 下载并启动游戏。
 
 本版包括：
 
+- 从《蓝色星原：旅谣》官网接口直接获取 Windows 启动器，并校验下载来源与文件。
 - Wine 11.16 的 ACE 服务、Qt 弹窗层级、正常退出、SDK 浏览器退出和 wineserver fd 修正。
 - DXMT PR #251 的 coherent-event 版本，启用
   `d3d11.coherentEventCompletion = True`，保留 Unity 多线程渲染。

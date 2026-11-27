@@ -27,7 +27,8 @@ class InstallerTests(unittest.TestCase):
         ], check=True)
         cls.installer = cls.temp / "AzurPromiliaInstaller"
         subprocess.run([
-            "/usr/bin/swiftc", "-O", "-target", "arm64-apple-macos26.0",
+            "/usr/bin/swiftc", "-O", "-D", "INSTALLER_TESTS",
+            "-target", "arm64-apple-macos26.0",
             str(REPO / "installer/Installer.swift"), "-o", str(cls.installer)
         ], check=True)
 
@@ -57,11 +58,43 @@ class InstallerTests(unittest.TestCase):
     def test_runtime_configuration(self):
         version = json.loads((REPO / "config/base-runtime-version.json").read_text())
         environment = json.loads((REPO / "config/runtime-environment.json").read_text())
-        self.assertEqual(version["version"], "0.1.0-private")
+        self.assertEqual(version["version"], "0.1.1-preview")
         self.assertFalse(version["isolation"]["shares_mutable_state_with_endfield"])
         self.assertEqual(environment["DXMT_CONFIG"],
                          "d3d11.coherentEventCompletion = True")
         self.assertEqual(environment["WINE_AZUR_FD_DIAGNOSTICS"], "0")
+
+    def test_official_download_response_and_url_policy(self):
+        valid = (
+            "https://syncstation.manjuu.com/azurpromilia/launcher/c000/"
+            "20261124220849_kehudsjwjewqwgog/"
+            "AzurPromilia_manjuu_installer_1.0.2.2_35_SC000_202611242140.exe"
+        )
+        response = self.temp / "official-download.json"
+        response.write_text(json.dumps({
+            "code": 0,
+            "data": {"nativeLauncherDownloadUrl": valid},
+        }))
+        decoded = subprocess.run([
+            str(self.installer), "--decode-official-response", str(response)
+        ], check=True, capture_output=True, text=True)
+        self.assertEqual(decoded.stdout.strip(), valid)
+
+        for rejected in (
+            valid.replace("syncstation.manjuu.com", "example.com"),
+            valid + "?source=other",
+            valid.replace("/launcher/c000/", "/launcher/c001/"),
+            valid.replace(".exe", ".zip"),
+        ):
+            result = subprocess.run([
+                str(self.installer), "--validate-official-url", rejected
+            ], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, rejected)
+
+        request_source = (REPO / "installer/Installer.swift").read_text()
+        self.assertIn("api-grp.manjuu.com/activity/web/download/info?gameId=35", request_source)
+        self.assertIn('request.setValue("350010", forHTTPHeaderField: "grp-app-id")', request_source)
+        self.assertIn('timestamp + "gameId=35"', request_source)
 
     def test_restart_bridge_handshake(self):
         root = self.temp / "bridge-fixture"
