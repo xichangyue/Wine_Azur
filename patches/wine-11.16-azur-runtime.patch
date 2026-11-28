@@ -408,3 +408,210 @@
    if ((MSVCRT_error_mode == _OUT_TO_MSGBOX) ||
       ((MSVCRT_error_mode == _OUT_TO_DEFAULT) && (MSVCRT_app_type == 2)))
    {
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -135,6 +135,32 @@
+ }
+ 
+ 
++static WCHAR *append_azur_async_shader_option( const WCHAR *app_name, WCHAR *cmdline )
++{
++    static const WCHAR option[] = L" -d3d11-runtime-async-shader 1";
++    static const WCHAR process_name[] = L"AzurPromilia.exe";
++    const WCHAR *basename = app_name, *p;
++    WCHAR enabled[2], *ret;
++    SIZE_T length;
++
++    if (GetEnvironmentVariableW( L"WINE_AZUR_PROMILIA_ASYNC_SHADER", enabled,
++                                 ARRAY_SIZE(enabled) ) != 1 || enabled[0] != L'1')
++        return cmdline;
++
++    for (p = app_name; *p; p++)
++        if (*p == L'\\' || *p == L'/') basename = p + 1;
++    if (wcsicmp( basename, process_name ) || wcsstr( cmdline, L"d3d11-runtime-async-shader" ))
++        return cmdline;
++
++    length = lstrlenW( cmdline );
++    if (!(ret = RtlAllocateHeap( GetProcessHeap(), 0,
++                                 (length + ARRAY_SIZE(option)) * sizeof(WCHAR) )))
++        return NULL;
++    swprintf( ret, length + ARRAY_SIZE(option), L"%s%s", cmdline, option );
++    return ret;
++}
++
++
+ /***********************************************************************
+  *           create_process_params
+  */
+@@ -543,6 +569,19 @@
+         app_name = name;
+     }
+ 
++    if (!(p = append_azur_async_shader_option( app_name, tidy_cmdline )))
++    {
++        if (tidy_cmdline != cmd_line) HeapFree( GetProcessHeap(), 0, tidy_cmdline );
++        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
++        return FALSE;
++    }
++    if (p != tidy_cmdline)
++    {
++        TRACE( "enabling Azur Promilia runtime async shader option\n" );
++        if (tidy_cmdline != cmd_line) HeapFree( GetProcessHeap(), 0, tidy_cmdline );
++        tidy_cmdline = p;
++    }
++
+     /* Warn if unsupported features are used */
+ 
+     if (flags & (IDLE_PRIORITY_CLASS | HIGH_PRIORITY_CLASS | REALTIME_PRIORITY_CLASS |
+--- a/dlls/userenv/userenv_main.c
++++ b/dlls/userenv/userenv_main.c
+@@ -23,6 +23,7 @@
+ #include "ntstatus.h"
+ #include "windef.h"
+ #include "winbase.h"
++#include "wincrypt.h"
+ #include "winreg.h"
+ #include "winternl.h"
+ #include "winnls.h"
+@@ -696,3 +697,57 @@
+ 
+     return E_NOTIMPL;
+ }
++
++HRESULT WINAPI DeriveAppContainerSidFromAppContainerName(PCWSTR container_name, PSID *container_sid)
++{
++    static const SID_IDENTIFIER_AUTHORITY app_package_authority = { SECURITY_APP_PACKAGE_AUTHORITY };
++    BYTE hash_value[32];
++    DWORD hash_size = sizeof(hash_value), rids[7];
++    HCRYPTPROV provider = 0;
++    HCRYPTHASH hash = 0;
++    WCHAR *lower_name;
++    HRESULT hr;
++    DWORD i, name_len;
++
++    TRACE("(%s, %p)\n", debugstr_w(container_name), container_sid);
++
++    if (!container_name || !container_name[0] || !container_sid)
++        return E_INVALIDARG;
++
++    *container_sid = NULL;
++    name_len = lstrlenW(container_name);
++    if (!(lower_name = HeapAlloc(GetProcessHeap(), 0, (name_len + 1) * sizeof(*lower_name))))
++        return E_OUTOFMEMORY;
++
++    for (i = 0; i < name_len; ++i)
++        lower_name[i] = RtlDowncaseUnicodeChar(container_name[i]);
++    lower_name[name_len] = 0;
++
++    if (!CryptAcquireContextW(&provider, NULL, MS_ENH_RSA_AES_PROV_W, PROV_RSA_AES,
++                              CRYPT_VERIFYCONTEXT) ||
++        !CryptCreateHash(provider, CALG_SHA_256, 0, 0, &hash) ||
++        !CryptHashData(hash, (const BYTE *)lower_name, name_len * sizeof(*lower_name), 0) ||
++        !CryptGetHashParam(hash, HP_HASHVAL, hash_value, &hash_size, 0))
++    {
++        hr = HRESULT_FROM_WIN32(GetLastError());
++        goto done;
++    }
++
++    for (i = 0; i < ARRAY_SIZE(rids); ++i)
++        memcpy(&rids[i], hash_value + i * sizeof(rids[i]), sizeof(rids[i]));
++
++    if (!AllocateAndInitializeSid((PSID_IDENTIFIER_AUTHORITY)&app_package_authority,
++                                  SECURITY_APP_PACKAGE_RID_COUNT,
++                                  SECURITY_APP_PACKAGE_BASE_RID,
++                                  rids[0], rids[1], rids[2], rids[3],
++                                  rids[4], rids[5], rids[6], container_sid))
++        hr = HRESULT_FROM_WIN32(GetLastError());
++    else
++        hr = S_OK;
++
++done:
++    if (hash) CryptDestroyHash(hash);
++    if (provider) CryptReleaseContext(provider, 0);
++    HeapFree(GetProcessHeap(), 0, lower_name);
++    return hr;
++}
+--- a/dlls/userenv/userenv.spec
++++ b/dlls/userenv/userenv.spec
+@@ -2,6 +2,7 @@
+ 
+ @ stdcall CreateAppContainerProfile(wstr wstr wstr ptr long ptr)
+ @ stdcall CreateEnvironmentBlock(ptr ptr long)
++@ stdcall DeriveAppContainerSidFromAppContainerName(wstr ptr)
+ @ stdcall DestroyEnvironmentBlock(ptr)
+ @ stdcall EnterCriticalPolicySection(long)
+ @ stdcall ExpandEnvironmentStringsForUserA(ptr str ptr long)
+--- a/dlls/userenv/tests/userenv.c
++++ b/dlls/userenv/tests/userenv.c
+@@ -26,6 +26,7 @@
+ #include "winbase.h"
+ #include "winnls.h"
+ #include "winreg.h"
++#include "sddl.h"
+ 
+ #include "userenv.h"
+ 
+@@ -36,6 +37,7 @@
+ #define expect_gle(EXPECTED) ok(GetLastError() == (EXPECTED), "Expected %d, got %ld\n", (EXPECTED), GetLastError())
+ 
+ static BOOL (WINAPI *pIsWow64Process)(HANDLE,PBOOL);
++static HRESULT (WINAPI *pDeriveAppContainerSidFromAppContainerName)(PCWSTR,PSID *);
+ 
+ struct profile_item
+ {
+@@ -455,13 +457,55 @@
+            "unexpected error %lu\n", error);
+ 
+     CloseHandle( token );
++}
++
++static void test_derive_appcontainer_sid(void)
++{
++    static const WCHAR edge_name[] = L"Microsoft.MicrosoftEdge_8wekyb3d8bbwe";
++    static const WCHAR edge_name_lower[] = L"microsoft.microsoftedge_8wekyb3d8bbwe";
++    static const WCHAR expected_sid[] =
++        L"S-1-15-2-3624051433-2125758914-1423191267-1740899205-1073925389-3782572162-737981194";
++    PSID sid = NULL, lower_sid = NULL;
++    WCHAR *sid_string = NULL;
++    HRESULT hr;
++
++    if (!pDeriveAppContainerSidFromAppContainerName)
++    {
++        win_skip("DeriveAppContainerSidFromAppContainerName is unavailable\n");
++        return;
++    }
++
++    hr = pDeriveAppContainerSidFromAppContainerName(edge_name, &sid);
++    ok(hr == S_OK, "expected S_OK, got %#lx\n", hr);
++    ok(sid != NULL, "expected a SID\n");
++    if (sid && ConvertSidToStringSidW(sid, &sid_string))
++    {
++        ok(!lstrcmpW(sid_string, expected_sid), "unexpected SID %s\n", debugstr_w(sid_string));
++        LocalFree(sid_string);
++    }
++
++    hr = pDeriveAppContainerSidFromAppContainerName(edge_name_lower, &lower_sid);
++    ok(hr == S_OK, "expected S_OK, got %#lx\n", hr);
++    ok(sid && lower_sid && EqualSid(sid, lower_sid), "SID derivation should be case-insensitive\n");
++
++    hr = pDeriveAppContainerSidFromAppContainerName(NULL, &lower_sid);
++    ok(hr == E_INVALIDARG, "expected E_INVALIDARG, got %#lx\n", hr);
++    hr = pDeriveAppContainerSidFromAppContainerName(edge_name, NULL);
++    ok(hr == E_INVALIDARG, "expected E_INVALIDARG, got %#lx\n", hr);
++
++    if (sid) FreeSid(sid);
++    if (lower_sid) FreeSid(lower_sid);
+ }
+ 
+ START_TEST(userenv)
+ {
+     pIsWow64Process = (void*)GetProcAddress(GetModuleHandleA("kernel32.dll"), "IsWow64Process");
++    pDeriveAppContainerSidFromAppContainerName =
++        (void*)GetProcAddress(GetModuleHandleA("userenv.dll"),
++                             "DeriveAppContainerSidFromAppContainerName");
+ 
+     test_create_env();
+     test_get_profiles_dir();
+     test_get_user_profile_dir();
++    test_derive_appcontainer_sid();
+ }

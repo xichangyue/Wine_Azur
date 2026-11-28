@@ -5,7 +5,7 @@ import Darwin
 private let manager = FileManager.default
 private let markerName = ".azur-promilia-installer-v1"
 private let acceptedLaunchModes = ["Launcher", "Diagnose"]
-private let installerVersion = "0.1.1-preview"
+private let installerVersion = "0.2.0-preview"
 private let officialInfoURL = URL(string: "https://api-grp.manjuu.com/activity/web/download/info?gameId=35")!
 private let officialSiteURL = "https://azurpromilia.manjuu.com/"
 private let officialDownloadMinimumBytes: Int64 = 1024 * 1024
@@ -329,6 +329,32 @@ func isManaged(_ root: URL) -> Bool {
     manager.fileExists(atPath: root.appendingPathComponent(markerName).path)
 }
 
+func launcherResourcesAvailable(_ root: URL, version: String) -> Bool {
+    let directory = root.appendingPathComponent("Launcher/AzurPromilia/\(version)", isDirectory: true)
+    let required = [
+        ("launcher.exe", 1024 * 1024),
+        ("icudtl.dat", 1024 * 1024),
+        ("resources.pak", 1),
+        ("chrome_100_percent.pak", 1),
+        ("chrome_200_percent.pak", 1),
+        ("snapshot_blob.bin", 1),
+        ("v8_context_snapshot.bin", 1),
+        ("locales/zh-CN.pak", 1),
+        ("locales/en-US.pak", 1),
+        ("resources/app.asar", 1),
+        ("res/app_config.dat", 1),
+    ]
+    return required.allSatisfy { item in
+        let (relative, minimumSize) = item
+        let file = directory.appendingPathComponent(relative)
+        guard let values = try? file.resourceValues(forKeys: [
+            .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+        ]) else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink != true &&
+            manager.isReadableFile(atPath: file.path) && (values.fileSize ?? 0) >= minimumSize
+    }
+}
+
 func hasOfficialLauncher(_ root: URL) -> Bool {
     let versionFile = root.appendingPathComponent("Launcher/.official-version")
     guard let version = try? String(contentsOf: versionFile, encoding: .utf8)
@@ -337,8 +363,7 @@ func hasOfficialLauncher(_ root: URL) -> Bool {
           version.range(of: "^[0-9][A-Za-z0-9._-]*$", options: .regularExpression) != nil else {
         return false
     }
-    return manager.fileExists(
-        atPath: root.appendingPathComponent("Launcher/AzurPromilia/\(version)/launcher.exe").path)
+    return launcherResourcesAvailable(root, version: version)
 }
 
 func installRoot(bundle: Bundle = .main) throws -> URL {
@@ -767,6 +792,14 @@ if CommandLine.arguments.dropFirst().first == "--decode-official-response" {
         fputs(error.localizedDescription + "\n", stderr)
         exit(1)
     }
+}
+
+if CommandLine.arguments.dropFirst().first == "--has-official-launcher" {
+    guard CommandLine.arguments.count == 3 else {
+        fputs("用法：AzurPromiliaInstaller --has-official-launcher 安装目录\n", stderr)
+        exit(2)
+    }
+    exit(hasOfficialLauncher(URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)) ? 0 : 1)
 }
 #endif
 

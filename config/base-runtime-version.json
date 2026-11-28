@@ -1,7 +1,7 @@
 {
-  "version": "0.1.1-preview",
+  "version": "0.2.0-preview",
   "product": "Wine_Azur",
-  "scope": "Azur Promilia isolated Wine runtime with DXMT coherent event completion and native updater restart bridge",
+  "scope": "Azur Promilia isolated Wine runtime with DXMT coherent event completion, asynchronous shader startup, AppContainer SID support, native updater restart bridge, and logout transition recovery",
   "runtime_relative": "runtime/Wine Devel.app/Contents/Resources/wine",
   "pins": {
     "bin/wine": "14b1fe57c9aabf12419948a1f8670b1ad0eae1b8346ff4388a9bdc8313d08463",
@@ -13,6 +13,8 @@
     "lib/wine/x86_64-windows/ntoskrnl.exe": "aba45fe9de6cc9311baac5c14b3449a0c0765aea84f1b4e57646f2cf525e90ba",
     "lib/wine/x86_64-windows/wineboot.exe": "19b488b884fe863517259b2896d9f372eb6811f7c44922892e3d4e9aa57ce1c5",
     "lib/wine/x86_64-windows/kernel32.dll": "a1a37761b1ca5c302c058d5243846de1eb4a9f774d47fea3d87a7219d8ab0421",
+    "lib/wine/x86_64-windows/kernelbase.dll": "e3ca4b6c015d9d94490cc2ace0389a752223145a2d1ef6b7ef5b93f53e0a6e91",
+    "lib/wine/x86_64-windows/userenv.dll": "0d2d68bb014d55a6de881c50ce1ae3af72a89463bed1a9a3778bdd4b3939abde",
     "lib/wine/x86_64-windows/lsass.exe": "29d875bb34da7d101f90b33856f46014ebd70196b379e84861135c3e28e3aa3a",
     "lib/wine/x86_64-windows/sechost.dll": "dc7887dae70a2f530b383b37ea901bd96a897fa52b90bbcf6d33a96e82a821d5",
     "lib/wine/x86_64-windows/secur32.dll": "8d4de6b5bc01263f2a65ceacb6fd544f3b1335c36cbee189d598f2b20b4f3e5f",
@@ -31,6 +33,8 @@
     "ntoskrnl.exe",
     "wineboot.exe",
     "kernel32.dll",
+    "kernelbase.dll",
+    "userenv.dll",
     "lsass.exe",
     "sechost.dll",
     "secur32.dll",

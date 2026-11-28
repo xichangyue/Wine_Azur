@@ -2,10 +2,10 @@
 
 Apple Silicon Mac 上运行《蓝色星原：旅谣》Windows 版的独立 Wine 兼容环境。
 
-## 0.1.1-preview
+## 0.2.0-preview
 
 从 [Releases](https://github.com/xichangyue/Wine_Azur/releases) 下载
-`Wine_Azur-Installer-0.1.1-preview.zip`，解压后打开“蓝色星原 Mac 安装器.app”。
+`Wine_Azur-Installer-0.2.0-preview.zip`，解压后打开“蓝色星原 Mac 安装器.app”。
 需要 Apple Silicon、macOS 26 或更新版本及 Rosetta 2。安装器为 ad-hoc 签名，未经过
 Apple 公证。
 
@@ -17,10 +17,12 @@ Wine 前缀或个人缓存。完成后从“蓝色星原”入口打开
 本版包括：
 
 - 从《蓝色星原：旅谣》官网接口直接获取 Windows 启动器，并校验下载来源与文件。
+- 启动前校验 Electron ICU 与必要资源；旧环境中的启动器不完整时，更新器会从官网重新下载并修复。
 - Wine 11.16 的 ACE 服务、Qt 弹窗层级、正常退出、SDK 浏览器退出和 wineserver fd 修正。
 - DXMT PR #251 的 coherent-event 版本，启用
   `d3d11.coherentEventCompletion = True`，保留 Unity 多线程渲染。
 - 游戏内更新后的原生重启桥，不依赖 Python。
+- 从大世界返回登录命中已确认 Flow 空引用时的正常窗口恢复，保留官方启动器。
 - 安装、更新、事务回滚、外置 APFS/HFS+、桌面入口和脱敏诊断包。
 
 ## 与 Wine_Endfield 共存
@@ -34,7 +36,7 @@ Wine_Endfield 的目录。运行检查也只匹配蓝色星原的路径与进程
 
 ## 更新
 
-以后打开新安装器并选择原安装目录即可。已有官方启动器时 EXE 可以留空。安装器先在事务
+以后打开新安装器并选择原安装目录即可。已有完整官方启动器时 EXE 可以留空；若检测到 ICU 或必要资源缺失，则会自动获取官方 EXE 进行修复。安装器先在事务
 目录中准备并校验新运行库和 Wine 环境，成功后才切换；保留 `Game/`、`Launcher/`、
 账号环境、设置和缓存，随后删除本安装器创建的旧运行库副本。
 

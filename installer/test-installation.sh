@@ -7,6 +7,8 @@ test -f "$DEST/.azur-promilia-installer-v1"
 test -f "$DEST/Launcher/.official-version"
 version="$(/usr/bin/head -n 1 "$DEST/Launcher/.official-version")"
 test -f "$DEST/Launcher/AzurPromilia/$version/launcher.exe"
+test -r "$DEST/Launcher/AzurPromilia/$version/icudtl.dat"
+test "$(/usr/bin/stat -f %z "$DEST/Launcher/AzurPromilia/$version/icudtl.dat")" -ge 1048576
 test -f "$DEST/payload-manifest.tsv"
 test -x "$DEST/diagnose.sh"
 test -x "$DEST/Helpers/AzurRestartBridge"

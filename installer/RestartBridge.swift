@@ -46,6 +46,64 @@ private final class ActiveRequest {
     }
 }
 
+private final class LogoutTransitionDetector {
+    static let quietSeconds: TimeInterval = 30
+    static let transitionSeconds: TimeInterval = 300
+    static let nullReferenceSeconds: TimeInterval = 5
+
+    private(set) var logoutAt: TimeInterval?
+    private var loginVisible = false
+    private var nullReferenceAt: TimeInterval?
+    private var baseFlowFailedAt: TimeInterval?
+    private var staleWorldTimerFailed = false
+    var handled = false
+
+    func reset() {
+        logoutAt = nil
+        loginVisible = false
+        nullReferenceAt = nil
+        baseFlowFailedAt = nil
+        staleWorldTimerFailed = false
+        handled = false
+    }
+
+    func feed(_ text: String, now: TimeInterval) {
+        if let logoutAt, now - logoutAt > Self.transitionSeconds { reset() }
+        for line in text.components(separatedBy: .newlines) {
+            if line.contains("Lens.Gameplay.Login.LoginManager:DealLogout()") {
+                if logoutAt == nil { logoutAt = now }
+                continue
+            }
+            guard logoutAt != nil else { continue }
+            if line.contains("page=pagePlatformLogin, active=True") {
+                loginVisible = true
+            } else if line.contains("Azur.Gameplay.Flows.BaseFlow:Complete()") {
+                reset()
+            } else if line.contains("NullReferenceException: Object reference not set") {
+                nullReferenceAt = now
+            } else if line.contains("at Azur.Gameplay.Flows.BaseFlow.Start ") {
+                if loginVisible, let nullReferenceAt,
+                   now - nullReferenceAt <= Self.nullReferenceSeconds {
+                    baseFlowFailedAt = now
+                }
+            } else if line.contains("Timer name : TaskActiveNpcRangeCheckRetry"),
+                      baseFlowFailedAt != nil {
+                staleWorldTimerFailed = true
+            }
+        }
+    }
+
+    func shouldRecover(lastActivity: TimeInterval, now: TimeInterval) -> Bool {
+        guard !handled, staleWorldTimerFailed, let failedAt = baseFlowFailedAt else { return false }
+        return now - failedAt >= Self.quietSeconds && now - lastActivity >= Self.quietSeconds
+    }
+}
+
+private struct FileIdentity: Equatable {
+    let device: dev_t
+    let inode: ino_t
+}
+
 private enum BridgeError: LocalizedError {
     case message(String)
     var errorDescription: String? {
@@ -225,6 +283,14 @@ private final class Bridge {
     var active: ActiveRequest?
     let logHandle: FileHandle
     let programHandle: FileHandle
+    let logoutDetector = LogoutTransitionDetector()
+    var playerLog: URL?
+    var playerLogIdentity: FileIdentity?
+    var playerLogOffset: UInt64 = 0
+    var playerLogRemainder = ""
+    var playerLogLastActivity = ProcessInfo.processInfo.systemUptime
+    var logoutCloseRequested = false
+    var logoutCloseTask: Process?
 
     init(config: Configuration) throws {
         self.config = config
@@ -238,6 +304,7 @@ private final class Bridge {
         programHandle = try FileHandle(forWritingTo: config.programLog)
         try logHandle.seekToEnd()
         try programHandle.seekToEnd()
+        primePlayerLog()
     }
 
     deinit {
@@ -335,11 +402,116 @@ private final class Bridge {
         return task.processIdentifier
     }
 
-    func poll() {
-        guard let current = active else {
-            scan()
+    func availablePlayerLogs() -> [URL] {
+        let users = config.prefix.appendingPathComponent("drive_c/users", isDirectory: true)
+        guard let entries = try? fileManager.contentsOfDirectory(at: users, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        return entries.filter(isPhysicalDirectory).map {
+            $0.appendingPathComponent("AppData/LocalLow/manjuu/AzurPromilia/Player.log")
+        }.filter(isPhysicalFile).sorted { $0.path < $1.path }
+    }
+
+    func playerLogStatus(_ url: URL) -> (FileIdentity, UInt64)? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size >= 0 else { return nil }
+        return (FileIdentity(device: info.st_dev, inode: info.st_ino), UInt64(info.st_size))
+    }
+
+    func primePlayerLog() {
+        guard let log = availablePlayerLogs().first,
+              let (identity, size) = playerLogStatus(log) else { return }
+        playerLog = log
+        playerLogIdentity = identity
+        playerLogOffset = size
+    }
+
+    func readPlayerLog() {
+        if playerLog == nil { playerLog = availablePlayerLogs().first }
+        guard let log = playerLog, let (identity, size) = playerLogStatus(log) else { return }
+        if identity != playerLogIdentity || size < playerLogOffset {
+            playerLogIdentity = identity
+            playerLogOffset = 0
+            playerLogRemainder = ""
+            logoutDetector.reset()
+        }
+        guard size > playerLogOffset,
+              let handle = try? FileHandle(forReadingFrom: log) else { return }
+        defer { try? handle.close() }
+        do {
+            try handle.seek(toOffset: playerLogOffset)
+            let data = try handle.readToEnd() ?? Data()
+            playerLogOffset += UInt64(data.count)
+            guard !data.isEmpty else { return }
+            playerLogLastActivity = ProcessInfo.processInfo.systemUptime
+            let combined = playerLogRemainder + String(decoding: data, as: UTF8.self)
+            if combined.hasSuffix("\n") || combined.hasSuffix("\r") {
+                playerLogRemainder = ""
+                logoutDetector.feed(combined, now: playerLogLastActivity)
+            } else if let newline = combined.lastIndex(of: "\n") {
+                let after = combined.index(after: newline)
+                logoutDetector.feed(String(combined[...newline]), now: playerLogLastActivity)
+                playerLogRemainder = String(combined[after...])
+            } else {
+                playerLogRemainder = combined
+            }
+        } catch {
+            event("logout_recovery_log_read_failed", ["reason": error.localizedDescription])
+        }
+    }
+
+    func requestGracefulGameClose() throws -> Process {
+        try programHandle.synchronize()
+        let task = Process()
+        task.executableURL = config.wine
+        task.arguments = ["taskkill.exe", "/IM", "AzurPromilia.exe"]
+        task.currentDirectoryURL = config.gameRoot
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = programHandle
+        task.standardError = programHandle
+        task.environment = ProcessInfo.processInfo.environment
+        try task.run()
+        return task
+    }
+
+    func pollLogoutRecovery() {
+        readPlayerLog()
+        let processes = gameProcesses()
+        if logoutCloseRequested {
+            if let task = logoutCloseTask, !task.isRunning {
+                event("logout_recovery_close_result", ["returncode": task.terminationStatus])
+                logoutCloseTask = nil
+            }
+            if processes.isEmpty {
+                event("logout_recovery_completed")
+                logoutCloseRequested = false
+                logoutDetector.reset()
+            }
             return
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard active == nil, !processes.isEmpty,
+              logoutDetector.shouldRecover(lastActivity: playerLogLastActivity, now: now) else { return }
+        logoutDetector.handled = true
+        event("logout_transition_failure_detected", [
+            "game_pids": processes,
+            "quiet_seconds": LogoutTransitionDetector.quietSeconds,
+        ])
+        do {
+            let task = try requestGracefulGameClose()
+            logoutCloseTask = task
+            logoutCloseRequested = true
+            event("logout_recovery_close_requested", ["helper_pid": task.processIdentifier])
+        } catch {
+            event("logout_recovery_close_failed", ["reason": error.localizedDescription])
+        }
+    }
+
+    func poll() {
+        if active == nil { scan() }
+        pollLogoutRecovery()
+        guard let current = active else { return }
         if fileManager.fileExists(atPath: current.directory.appendingPathComponent("cancel").path) {
             event("cancelled", ["state": current.state.rawValue])
             active = nil
@@ -411,6 +583,42 @@ private func configuration() throws -> Configuration {
     try require(isPhysicalFile(config.wine), "缺少 Wine 启动程序。")
     return config
 }
+
+#if INSTALLER_TESTS
+private func runLogoutDetectorSelfTest() -> Bool {
+    let failure = """
+    Lens.Gameplay.Login.LoginManager:DealLogout()
+    [SceneVisibility] UITag page=pagePlatformLogin, active=True
+    NullReferenceException: Object reference not set to an instance of an object.
+      at Azur.Gameplay.Flows.BaseFlow.Start (Azur.Gameplay.Flows.BaseFlowArgs args)
+    [Error] Timer Error! Timer name : TaskActiveNpcRangeCheckRetry
+    """
+    let detector = LogoutTransitionDetector()
+    detector.feed(failure, now: 100)
+    guard !detector.shouldRecover(lastActivity: 100, now: 129),
+          detector.shouldRecover(lastActivity: 100, now: 131) else { return false }
+
+    let completed = LogoutTransitionDetector()
+    completed.feed(failure + "\nAzur.Gameplay.Flows.BaseFlow:Complete()\n", now: 200)
+    guard !completed.shouldRecover(lastActivity: 200, now: 240) else { return false }
+
+    let unrelated = LogoutTransitionDetector()
+    unrelated.feed("NullReferenceException: Object reference not set\n" +
+                   "at Azur.Gameplay.Flows.BaseFlow.Start (args)\n" +
+                   "Timer name : TaskActiveNpcRangeCheckRetry\n", now: 300)
+    return !unrelated.shouldRecover(lastActivity: 300, now: 340)
+}
+
+if CommandLine.arguments.count == 2,
+   CommandLine.arguments[1] == "--logout-detector-self-test" {
+    if runLogoutDetectorSelfTest() {
+        print("logout detector self-test passed")
+        exit(0)
+    }
+    fputs("logout detector self-test failed\n", stderr)
+    exit(1)
+}
+#endif
 
 do {
     let config = try configuration()

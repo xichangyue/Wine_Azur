@@ -26,6 +26,7 @@ assert_idle
 mkdir -p "$INSTALL_ROOT/logs"
 SESSION="$(mktemp -d "$INSTALL_ROOT/logs/session-$(date +%Y%m%d-%H%M%S).XXXXXX")"
 mkdir "$SESSION/capture"
+isolate_wine_user_folders
 
 # Retain the five most recent completed sessions. Never traverse links.
 completed=()
@@ -36,6 +37,7 @@ for (( i=0; i<${#completed[@]}-4; i++ )); do rm -rf -- "${completed[$i]}"; done
 
 load_environment
 launcher="$(official_launcher)"
+launcher_windows="$(official_launcher_windows_path)"
 bridge="$INSTALL_ROOT/Helpers/AzurRestartBridge"
 stop_file="$SESSION/restart-bridge-stop"
 status=0
@@ -64,7 +66,7 @@ server_pid=$!
 /bin/kill -0 "$server_pid" 2>/dev/null || fail 'Wine 服务提前结束，请查看本次 server.log。'
 
 cd "$(dirname "$launcher")"
-"$WINE_ROOT/bin/wine" "$launcher" source=3 >"$SESSION/run.log" 2>&1 &
+"$WINE_ROOT/bin/wine" "$launcher_windows" source=3 --disable-gpu >"$SESSION/run.log" 2>&1 &
 bootstrap_pid=$!
 
 wait "$server_pid" || status=$?

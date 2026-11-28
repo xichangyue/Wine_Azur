@@ -4,7 +4,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 FROZEN="$1"
 OUT="$2"
-VERSION="${3:-v0.1.1-preview}"
+VERSION="${3:-v0.2.0-preview}"
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] ||
   { echo '版本号格式无效' >&2; exit 2; }
 FROZEN="$(cd "$FROZEN" && pwd)"

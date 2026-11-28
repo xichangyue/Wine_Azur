@@ -21,7 +21,7 @@ MANIFEST_PATH = ROOT / 'config/base-runtime-version.json'
 ENVIRONMENT_PATH = ROOT / 'config/runtime-environment.json'
 MANIFEST = json.loads(MANIFEST_PATH.read_text())
 CURRENT_RUNTIME = ROOT / 'runtime/current/Wine Devel.app/Contents/Resources/wine'
-CANDIDATE_ROOT = ROOT / 'runtime/candidates/dxmt-coherent-event-pr251'
+CANDIDATE_ROOT = ROOT / 'runtime/candidates/dxmt-coherent-event-async-shader-appcontainer'
 CANDIDATE_RUNTIME = CANDIDATE_ROOT / 'Wine Devel.app/Contents/Resources/wine'
 CANDIDATE_METADATA = json.loads((CANDIDATE_ROOT / 'CANDIDATE.json').read_text())
 WINESERVER_RELATIVE = 'bin/wineserver'
@@ -51,6 +51,7 @@ WINE_USER = os.environ.get('USER') or Path.home().name
 RUNTIME = CURRENT_RUNTIME
 PREFIX = CURRENT_PREFIX
 RUNTIME_VARIANT = 'current'
+SHADER_CACHE_VARIANT = 'current'
 DXMT_CONFIG = None
 RESTART_ROOT = (PREFIX / 'drive_c/users' / WINE_USER /
                 'AppData/LocalLow/manjuu/AzurPromilia/RestartRequests')
@@ -72,16 +73,18 @@ def require(condition, message):
 
 
 def select_runtime(coherent_event):
-    global RUNTIME, PREFIX, RUNTIME_VARIANT, DXMT_CONFIG, RESTART_ROOT
+    global RUNTIME, PREFIX, RUNTIME_VARIANT, SHADER_CACHE_VARIANT, DXMT_CONFIG, RESTART_ROOT
     if coherent_event:
         RUNTIME = CANDIDATE_RUNTIME
         PREFIX = CANDIDATE_PREFIX
         RUNTIME_VARIANT = CANDIDATE_METADATA['name']
+        SHADER_CACHE_VARIANT = CANDIDATE_METADATA.get('shader_cache_variant', RUNTIME_VARIANT)
         DXMT_CONFIG = CANDIDATE_METADATA['configuration']
     else:
         RUNTIME = CURRENT_RUNTIME
         PREFIX = CURRENT_PREFIX
         RUNTIME_VARIANT = 'current'
+        SHADER_CACHE_VARIANT = 'current'
         DXMT_CONFIG = None
     RESTART_ROOT = (PREFIX / 'drive_c/users' / WINE_USER /
                     'AppData/LocalLow/manjuu/AzurPromilia/RestartRequests')
@@ -99,22 +102,44 @@ def runtime_pins():
 def wine_processes():
     lines = subprocess.check_output(['/bin/ps', '-ww', '-axo', 'pid=,command='], text=True).splitlines()
     processes = []
-    runtime_paths = (str(CURRENT_RUNTIME).lower(), str(CANDIDATE_RUNTIME).lower())
-    profile_path = str(PROFILE).lower()
+    runtime_root = (str(ROOT / 'runtime').lower() + '/')
     for line in lines:
         fields = line.strip().split(None, 1)
         if len(fields) != 2:
             continue
         command = fields[1]
         lowered = command.lower()
-        runtime_host = (any(path in lowered for path in runtime_paths)
+        runtime_host = (lowered.startswith(runtime_root)
                         and re.search(r'/(?:wine(?:64)?|wineserver(?:64)?)(?:\s|$)', lowered))
-        installed_process = profile_path in lowered and '.exe' in lowered
-        game_process = re.search(r'(^|[\\/])azurpromilia\.exe(?:\s|$)', lowered)
-        sdk_process = re.search(r'(^|[\\/])manjuu_sdk_browser\.exe(?:\s|$)', lowered)
-        if runtime_host or installed_process or game_process or sdk_process:
+        windows_process = re.match(r'^[a-z]:[\\/]', lowered)
+        game_process = (windows_process and
+                        re.search(r'(^|[\\/])azurpromilia\.exe(?:\s|$)', lowered))
+        sdk_process = (windows_process and
+                       re.search(r'(^|[\\/])manjuu_sdk_browser\.exe(?:\s|$)', lowered))
+        if runtime_host or game_process or sdk_process:
             processes.append({'pid': int(fields[0]), 'name': command})
     return processes
+
+
+def clear_stale_session_lock():
+    if not SESSION_LOCK.exists():
+        return False
+    try:
+        owner = json.loads(SESSION_LOCK.read_text())
+        pid = int(owner['pid'])
+        require(pid > 1, '会话锁中的进程号无效。')
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        return False
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return False
+    if wine_processes():
+        return False
+    SESSION_LOCK.unlink(missing_ok=True)
+    return True
 
 
 def game_processes():
@@ -128,6 +153,168 @@ def game_processes():
         if name == 'azurpromilia.exe' or name.endswith('/azurpromilia.exe'):
             processes.append({'pid': int(fields[0]), 'name': fields[1]})
     return processes
+
+
+def player_log_path():
+    return (PREFIX / 'drive_c/users' / WINE_USER /
+            'AppData/LocalLow/manjuu/AzurPromilia/Player.log')
+
+
+def write_bridge_event(event_log, name, **details):
+    record = {'unix': time.time(), 'event': name, **details}
+    event_log.write(json.dumps(record, ensure_ascii=False) + '\n')
+    event_log.flush()
+
+
+class LogoutTransitionDetector:
+    """Recognize the confirmed world-to-login flow failure without guessing at stalls."""
+
+    QUIET_SECONDS = 30
+    TRANSITION_SECONDS = 300
+    NULL_REFERENCE_SECONDS = 5
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.reset()
+
+    def reset(self):
+        self.logout_at = None
+        self.login_visible = False
+        self.null_reference_at = None
+        self.base_flow_failed_at = None
+        self.stale_world_timer_failed = False
+        self.handled = False
+
+    def feed(self, text):
+        now = self.clock()
+        if self.logout_at is not None and now - self.logout_at > self.TRANSITION_SECONDS:
+            self.reset()
+        for line in text.splitlines():
+            if 'Lens.Gameplay.Login.LoginManager:DealLogout()' in line:
+                if self.logout_at is None:
+                    self.logout_at = now
+                continue
+            if self.logout_at is None:
+                continue
+            if 'page=pagePlatformLogin, active=True' in line:
+                self.login_visible = True
+            elif 'Azur.Gameplay.Flows.BaseFlow:Complete()' in line:
+                self.reset()
+            elif 'NullReferenceException: Object reference not set' in line:
+                self.null_reference_at = now
+            elif 'at Azur.Gameplay.Flows.BaseFlow.Start ' in line:
+                if (self.login_visible and self.null_reference_at is not None
+                        and now - self.null_reference_at <= self.NULL_REFERENCE_SECONDS):
+                    self.base_flow_failed_at = now
+            elif ('Timer name : TaskActiveNpcRangeCheckRetry' in line
+                  and self.base_flow_failed_at is not None):
+                self.stale_world_timer_failed = True
+
+    def should_recover(self, last_activity, now=None):
+        now = self.clock() if now is None else now
+        return (not self.handled
+                and self.base_flow_failed_at is not None
+                and self.stale_world_timer_failed
+                and now - self.base_flow_failed_at >= self.QUIET_SECONDS
+                and now - last_activity >= self.QUIET_SECONDS)
+
+
+class LogoutRecoveryWatchdog:
+    """Gracefully close only the game after the confirmed logout flow has stopped."""
+
+    def __init__(self, env, program_log, event_log, log_path=None,
+                 process_probe=game_processes, close_game=None, clock=time.monotonic):
+        self.env = env
+        self.program_log = program_log
+        self.event_log = event_log
+        self.log_path = log_path or player_log_path()
+        self.process_probe = process_probe
+        self.close_game = close_game or self._close_game
+        self.clock = clock
+        self.detector = LogoutTransitionDetector(clock)
+        self.identity = None
+        self.offset = 0
+        self.remainder = ''
+        self.close_requested = False
+        self.close_process = None
+        self.last_activity = clock()
+        self._prime_existing_log()
+
+    def _event(self, name, **details):
+        write_bridge_event(self.event_log, name, **details)
+
+    def _prime_existing_log(self):
+        try:
+            status = self.log_path.stat()
+        except FileNotFoundError:
+            return
+        self.identity = (status.st_dev, status.st_ino)
+        self.offset = status.st_size
+
+    def _read_new_log(self):
+        try:
+            status = self.log_path.stat()
+        except FileNotFoundError:
+            return
+        identity = (status.st_dev, status.st_ino)
+        if identity != self.identity or status.st_size < self.offset:
+            self.identity = identity
+            self.offset = 0
+            self.remainder = ''
+            self.detector.reset()
+        if status.st_size == self.offset:
+            return
+        with self.log_path.open('rb') as source:
+            source.seek(self.offset)
+            data = source.read()
+        self.offset += len(data)
+        if not data:
+            return
+        self.last_activity = self.clock()
+        text = self.remainder + data.decode('utf-8', errors='replace')
+        lines = text.splitlines(keepends=True)
+        if lines and not lines[-1].endswith(('\n', '\r')):
+            self.remainder = lines.pop()
+        else:
+            self.remainder = ''
+        if lines:
+            self.detector.feed(''.join(lines))
+
+    def _close_game(self):
+        self.program_log.flush()
+        return subprocess.Popen(
+            [str(RUNTIME / 'bin/wine'), 'taskkill.exe', '/IM', 'AzurPromilia.exe'],
+            env=self.env, cwd=GAME_ROOT, stdin=subprocess.DEVNULL,
+            stdout=self.program_log, stderr=self.program_log, start_new_session=True)
+
+    def poll(self, allow_recovery=True):
+        self._read_new_log()
+        processes = self.process_probe()
+        if self.close_requested:
+            if self.close_process is not None and self.close_process.poll() is not None:
+                self._event('logout_recovery_close_result', returncode=self.close_process.returncode)
+                self.close_process = None
+            if not processes:
+                self._event('logout_recovery_completed')
+                self.close_requested = False
+                self.detector.reset()
+            return
+        if not allow_recovery or not processes or not self.detector.should_recover(self.last_activity):
+            return
+        self.detector.handled = True
+        self._event('logout_transition_failure_detected',
+                    game_pids=[process['pid'] for process in processes],
+                    quiet_seconds=self.detector.QUIET_SECONDS)
+        try:
+            self.close_process = self.close_game()
+        except Exception as exc:
+            self._event('logout_recovery_close_failed', reason=str(exc))
+            return
+        self.close_requested = True
+        details = {}
+        if hasattr(self.close_process, 'pid'):
+            details['helper_pid'] = self.close_process.pid
+        self._event('logout_recovery_close_requested', **details)
 
 
 def split_windows_command_line(command):
@@ -213,9 +400,7 @@ class UpdateRestartBridge:
         self.active = None
 
     def _event(self, name, **details):
-        record = {'unix': time.time(), 'event': name, **details}
-        self.event_log.write(json.dumps(record, ensure_ascii=False) + '\n')
-        self.event_log.flush()
+        write_bridge_event(self.event_log, name, **details)
 
     @staticmethod
     def _decode(value):
@@ -342,9 +527,10 @@ class UpdateRestartBridge:
             self._finish('restarted', pid=child.pid)
 
 
-def validate_runtime():
-    require(INSTALLER.is_file(), '找不到蓝色星原官方安装器。')
-    require(sha256(INSTALLER) == INSTALLER_SHA256, '蓝色星原安装器已改变，请重新核对。')
+def validate_runtime(require_installer=True):
+    if require_installer:
+        require(INSTALLER.is_file(), '找不到蓝色星原官方安装器。')
+        require(sha256(INSTALLER) == INSTALLER_SHA256, '蓝色星原安装器已改变，请重新核对。')
     for name, expected in runtime_pins().items():
         require((RUNTIME / name).is_file() and sha256(RUNTIME / name) == expected,
                 '蓝色星原测试运行库已改变：' + name)
@@ -395,6 +581,41 @@ def synchronize_paired_prefix():
     return updated
 
 
+def isolate_prefix_user_folders():
+    user_root = PREFIX / 'drive_c/users' / WINE_USER
+    user_root.mkdir(parents=True, exist_ok=True)
+    changed = []
+    for name in ('Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos'):
+        folder = user_root / name
+        if folder.is_symlink():
+            folder.unlink()
+            changed.append(name)
+        require(not folder.exists() or folder.is_dir(),
+                '独立 Wine 用户目录中存在同名文件：' + str(folder))
+        folder.mkdir(exist_ok=True)
+    return changed
+
+
+def launcher_resources_valid(executable):
+    directory = executable.parent
+    required = (
+        (directory / 'launcher.exe', 1024 * 1024),
+        (directory / 'icudtl.dat', 1024 * 1024),
+        (directory / 'resources.pak', 1),
+        (directory / 'chrome_100_percent.pak', 1),
+        (directory / 'chrome_200_percent.pak', 1),
+        (directory / 'snapshot_blob.bin', 1),
+        (directory / 'v8_context_snapshot.bin', 1),
+        (directory / 'locales/zh-CN.pak', 1),
+        (directory / 'locales/en-US.pak', 1),
+        (directory / 'resources/app.asar', 1),
+        (directory / 'res/app_config.dat', 1),
+    )
+    return all(path.is_file() and not path.is_symlink()
+               and os.access(path, os.R_OK) and path.stat().st_size >= minimum
+               for path, minimum in required)
+
+
 def installed_launcher():
     candidates = []
     if LAUNCHER_ROOT.is_dir():
@@ -403,14 +624,24 @@ def installed_launcher():
                 version = tuple(int(part) for part in executable.parent.name.split('.'))
             except ValueError:
                 continue
-            candidates.append((version, executable))
+            if launcher_resources_valid(executable):
+                candidates.append((version, executable))
     return max(candidates, key=lambda value: value[0])[1] if candidates else None
 
 
+def launcher_windows_path(program):
+    relative = program.relative_to(LAUNCHER_ROOT.parent)
+    return 'C:\\AzurPromilia\\Launcher\\' + '\\'.join(relative.parts)
+
+
 def launcher_command(program, arguments):
+    require(launcher_resources_valid(program),
+            '官方启动器或 ICU 数据不完整，请重新提取官方启动器。')
+    require((PREFIX / 'drive_c/AzurPromilia/Launcher').is_dir(),
+            '独立 Wine 环境缺少启动器映射。')
     require((SDK_ROOT / 'Qt5Svg.dll').is_file(), '游戏 SDK 缺少 Qt5Svg.dll，请先校验游戏文件。')
     require((SDK_ROOT / 'plugins/imageformats/qsvg.dll').is_file(), '游戏 SDK 缺少 qsvg.dll，请先校验游戏文件。')
-    return [str(RUNTIME / 'bin/wine'), str(program), *arguments]
+    return [str(RUNTIME / 'bin/wine'), launcher_windows_path(program), *arguments]
 
 
 def environment(session, initializing=False):
@@ -419,7 +650,7 @@ def environment(session, initializing=False):
     env = {key: value for key, value in os.environ.items() if not key.startswith(families)}
     frozen = json.loads(ENVIRONMENT_PATH.read_text())
     env.update({key: value.replace('__SESSION__', str(session)) for key, value in frozen.items()})
-    shader_cache = ROOT / 'state/dxmt-cache' / RUNTIME_VARIANT
+    shader_cache = ROOT / 'state/dxmt-cache' / SHADER_CACHE_VARIANT
     shader_cache.mkdir(parents=True, exist_ok=True)
     overrides = frozen['WINEDLLOVERRIDES'] + ';winemenubuilder.exe=d'
     if initializing:
@@ -439,11 +670,13 @@ def save(path, value):
 
 
 def initialize_prefix(session):
+    isolated_user_folders = isolate_prefix_user_folders()
     ucrtbase_updated = synchronize_prefix_component(UCRTBASE_RELATIVE, UCRTBASE_SHA256)
     paired_updated = synchronize_paired_prefix()
     if validate_prefix():
         return {'initialized': False, 'ucrtbase_updated': ucrtbase_updated,
-                'paired_updated': paired_updated}
+                'paired_updated': paired_updated,
+                'isolated_user_folders': isolated_user_folders}
     PREFIX.mkdir(parents=True, exist_ok=True)
     init_env = environment(session, initializing=True)
     with (session / 'wineboot.log').open('x') as log:
@@ -454,24 +687,29 @@ def initialize_prefix(session):
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=30)
         require(waiter.returncode == 0, '初始化后的 Wine 服务未正常结束。')
     paired_updated.extend(synchronize_paired_prefix())
+    isolated_user_folders.extend(isolate_prefix_user_folders())
     require(validate_prefix(), '独立 Wine 环境初始化后校验失败。')
     return {'initialized': True, 'ucrtbase_updated': ucrtbase_updated,
-            'paired_updated': paired_updated}
+            'paired_updated': paired_updated,
+            'isolated_user_folders': sorted(set(isolated_user_folders))}
 
 
 def check():
     validate_runtime()
+    launcher = installed_launcher()
     report = {
         'runtime_version': MANIFEST['version'],
         'runtime_variant': RUNTIME_VARIANT,
         'dxmt_config': DXMT_CONFIG,
         'runtime': str(RUNTIME),
         'separate_prefix': str(PREFIX),
-        'separate_dxmt_cache': str(ROOT / 'state/dxmt-cache' / RUNTIME_VARIANT),
+        'separate_dxmt_cache': str(ROOT / 'state/dxmt-cache' / SHADER_CACHE_VARIANT),
         'prefix_initialized': validate_prefix(),
         'installer': str(INSTALLER),
         'installer_sha256': INSTALLER_SHA256,
-        'installed_launcher': str(installed_launcher()) if installed_launcher() else None,
+        'installed_launcher': str(launcher) if launcher else None,
+        'launcher_resources_valid': launcher is not None,
+        'launcher_windows_path': launcher_windows_path(launcher) if launcher else None,
         'game_sdk': str(SDK_ROOT),
         'qt_svg_available': (SDK_ROOT / 'Qt5Svg.dll').is_file(),
         'mac_layered_popup_fix': True,
@@ -479,7 +717,9 @@ def check():
         'mac_sdk_browser_exit_breakpoint_filter': True,
         'mac_sdk_browser_purecall_filter': True,
         'mac_update_restart_bridge': True,
+        'mac_logout_transition_recovery': True,
         'mac_wineserver_socket_fd_rebind_fix': True,
+        'windows_appcontainer_sid_fix': True,
         'restart_requests': str(RESTART_ROOT),
         'wineserver_sha256': WINESERVER_SHA256,
         'winemac_sha256': WINEMAC_SHA256,
@@ -494,10 +734,13 @@ def check():
 
 
 def run_program(program, mode, arguments=()):
-    validate_runtime()
+    validate_runtime(require_installer=mode != 'launcher')
     require(program.is_file(), '找不到要运行的蓝色星原程序：' + str(program))
     require(not wine_processes(), '已有蓝色星原 Wine、游戏或启动器正在运行，请正常退出后再测试。')
+    stale_lock_removed = clear_stale_session_lock()
     require(not SESSION_LOCK.exists(), '已有蓝色星原会话占用当前运行库。')
+    if stale_lock_removed:
+        print('已清理上次异常退出留下的会话记录。', flush=True)
     PROFILE.mkdir(parents=True, exist_ok=True)
     SESSIONS.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S')
@@ -511,7 +754,8 @@ def run_program(program, mode, arguments=()):
     server = installer = None
     result = {'started_unix': time.time(), 'session': str(session),
               'runtime_shared': False, 'prefix_shared': False,
-              'runtime_variant': RUNTIME_VARIANT}
+              'runtime_variant': RUNTIME_VARIANT,
+              'stale_lock_removed': stale_lock_removed}
     exit_code = 1
     try:
         prefix_change = initialize_prefix(session)
@@ -536,6 +780,8 @@ def run_program(program, mode, arguments=()):
             'installer': str(INSTALLER),
             'installer_sha256': INSTALLER_SHA256,
             'program': str(program),
+            'program_windows': launcher_windows_path(program) if mode == 'launcher' else None,
+            'launcher_resources_valid': launcher_resources_valid(program) if mode == 'launcher' else None,
             'mode': mode,
             'arguments': list(arguments),
             'windows_path_prepend': SDK_WINDOWS if mode == 'launcher' else None,
@@ -545,12 +791,15 @@ def run_program(program, mode, arguments=()):
             'mac_sdk_browser_purecall_filter': mode == 'launcher',
             'graceful_exit_marker': str(graceful_exit_marker) if mode == 'launcher' else None,
             'mac_update_restart_bridge': mode == 'launcher',
+            'mac_logout_transition_recovery': mode == 'launcher',
             'mac_wineserver_socket_fd_rebind_fix': True,
+            'windows_appcontainer_sid_fix': True,
             'wineserver_sha256': WINESERVER_SHA256,
             'restart_requests': str(RESTART_ROOT) if mode == 'launcher' else None,
             'prefix_initialized_now': prefix_change['initialized'],
             'prefix_ucrtbase_updated_now': prefix_change['ucrtbase_updated'],
             'prefix_paired_modules_updated_now': prefix_change['paired_updated'],
+            'prefix_host_user_folders_isolated_now': prefix_change['isolated_user_folders'],
             'environment_source': str(ENVIRONMENT_PATH),
             'endfield_runtime_independent': True,
         }
@@ -576,9 +825,13 @@ def run_program(program, mode, arguments=()):
             save(session / 'launch.json', result)
             restart_bridge = (UpdateRestartBridge(env, program_log, restart_log)
                               if mode == 'launcher' else None)
+            logout_watchdog = (LogoutRecoveryWatchdog(env, program_log, restart_log)
+                               if mode == 'launcher' else None)
             while server.poll() is None:
                 if restart_bridge is not None:
                     restart_bridge.poll()
+                if logout_watchdog is not None:
+                    logout_watchdog.poll(allow_recovery=restart_bridge.active is None)
                 if installer.poll() is not None and 'installer_bootstrap_exit' not in result:
                     result['installer_bootstrap_exit'] = installer.returncode
                     result['installer_bootstrap_seconds'] = time.time() - result['started_unix']
@@ -619,7 +872,7 @@ if __name__ == '__main__':
     parser.add_argument('--check', action='store_true', help='只读检查运行库、安装器和独立环境')
     parser.add_argument('--launcher', action='store_true', help='打开已经安装的蓝色星原启动器')
     parser.add_argument('--dxmt-coherent', action='store_true',
-                        help='使用独立前缀测试 DXMT 事件顺序修正候选')
+                        help='使用 DXMT 事件完成顺序修正版')
     args = parser.parse_args()
     try:
         select_runtime(args.dxmt_coherent)
@@ -629,7 +882,8 @@ if __name__ == '__main__':
             program = installed_launcher() if args.launcher else INSTALLER
             require(program is not None, '尚未找到已经安装的蓝色星原启动器。')
             mode = 'launcher' if args.launcher else 'installer'
-            raise SystemExit(run_program(program, mode, ('source=3',) if args.launcher else ()))
+            raise SystemExit(run_program(
+                program, mode, ('source=3', '--disable-gpu') if args.launcher else ()))
     except Exception as exc:
         print('无法开始测试：' + str(exc), file=sys.stderr)
         raise SystemExit(1)

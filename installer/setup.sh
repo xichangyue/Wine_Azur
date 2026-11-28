@@ -40,8 +40,7 @@ fi
 launcher_ready=0
 if [ -f "$DEST/Launcher/.official-version" ]; then
   existing_version="$(/usr/bin/head -n 1 "$DEST/Launcher/.official-version")"
-  if [[ "$existing_version" =~ ^[0-9][A-Za-z0-9._-]*$ ]] &&
-     [ -f "$DEST/Launcher/AzurPromilia/$existing_version/launcher.exe" ]; then
+  if launcher_resources_valid "$DEST" "$existing_version"; then
     launcher_ready=1
   fi
 fi
@@ -192,10 +191,8 @@ else
   detail_log="$DEST/logs/installer-extract.log"
   "$seven" x "$EXE" "-o$target" -y >"$detail_log" 2>&1
   detail_log=''
-  [ -f "$target/launcher.exe" ] &&
-    [ -f "$target/resources/app.asar" ] &&
-    [ -f "$target/res/app_config.dat" ] ||
-    fail '官方安装包结构不支持：缺少 launcher.exe 或启动器资源。'
+  launcher_resources_valid "$work/new" "$official_version" ||
+    fail '官方安装包结构不支持：缺少 launcher.exe、ICU 数据或启动器资源。'
   printf '%s\n' "$official_version" >"$work/new/Launcher/.official-version"
   launcher_root="$work/new/Launcher"
 fi
@@ -213,6 +210,7 @@ PREFIX="$work/new/State/prefix"
 WINE_ROOT="$RECOVERY/runtime/Wine Devel.app/Contents/Resources/wine"
 SESSION="$work/session"
 mkdir -p "$SESSION/capture" "$PREFIX/drive_c/AzurPromilia" "$PREFIX/dosdevices"
+isolate_wine_user_folders
 
 if [ -L "$PREFIX/dosdevices/c:" ]; then rm "$PREFIX/dosdevices/c:"
 elif [ -e "$PREFIX/dosdevices/c:" ]; then fail 'Wine C: 映射位置已有实体目录。'; fi
@@ -238,6 +236,7 @@ for dll in wineboot.exe lsass.exe; do
 done
 WINEDLLOVERRIDES="$WINEDLLOVERRIDES;mscoree,mshtml=" \
   "$WINE_ROOT/bin/wine" wineboot.exe -u >>"$detail_log" 2>&1
+isolate_wine_user_folders
 
 samss_query="$work/samss-query.log"
 if ! "$WINE_ROOT/bin/wine" sc.exe query SamSs >"$samss_query" 2>&1; then
@@ -252,7 +251,7 @@ LC_ALL=C /usr/bin/tr -d '\r' <"$samss_query" |
 
 stage='配对 Wine 系统组件'
 detail_log=''
-for dll in ntoskrnl.exe wineboot.exe kernel32.dll lsass.exe sechost.dll secur32.dll msv1_0.dll d3d11.dll dxgi.dll winemetal.dll ucrtbase.dll; do
+for dll in ntoskrnl.exe wineboot.exe kernel32.dll kernelbase.dll userenv.dll lsass.exe sechost.dll secur32.dll msv1_0.dll d3d11.dll dxgi.dll winemetal.dll ucrtbase.dll; do
   rm -f "$PREFIX/drive_c/windows/system32/$dll"
   cp "$WINE_ROOT/lib/wine/x86_64-windows/$dll" "$PREFIX/drive_c/windows/system32/$dll"
 done
@@ -283,7 +282,7 @@ wine_started=0
 
 stage='核验 Wine 环境与相对路径'
 detail_log=''
-for dll in ntoskrnl.exe wineboot.exe kernel32.dll lsass.exe sechost.dll secur32.dll msv1_0.dll d3d11.dll dxgi.dll winemetal.dll ucrtbase.dll; do
+for dll in ntoskrnl.exe wineboot.exe kernel32.dll kernelbase.dll userenv.dll lsass.exe sechost.dll secur32.dll msv1_0.dll d3d11.dll dxgi.dll winemetal.dll ucrtbase.dll; do
   /usr/bin/cmp -s "$WINE_ROOT/lib/wine/x86_64-windows/$dll" "$PREFIX/drive_c/windows/system32/$dll" ||
     fail "Wine 环境配对失败：$dll"
 done

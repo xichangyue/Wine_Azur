@@ -16,9 +16,7 @@ import uuid
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 CURRENT = ROOT / 'runtime/current/Wine Devel.app/Contents/Resources/wine'
-CANDIDATE_ROOT = ROOT / 'runtime/candidates/dxmt-coherent-event-pr251'
-CANDIDATE = CANDIDATE_ROOT / 'Wine Devel.app/Contents/Resources/wine'
-CANDIDATE_METADATA = json.loads((CANDIDATE_ROOT / 'CANDIDATE.json').read_text())
+DEFAULT_CANDIDATE_ROOT = ROOT / 'runtime/candidates/dxmt-coherent-event-pr251'
 PROBES = (
     (ROOT / 'tests/bin/probe-d3d11.exe', 'PASS: shader triangle, 180 frames presented'),
     (ROOT / 'tests/bin/probe-d3d11-event-order.exe',
@@ -44,21 +42,24 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def runtime_for(variant):
-    return CURRENT if variant == 'current' else CANDIDATE
+def runtime_for(variant, candidate_root):
+    if variant == 'current':
+        return CURRENT
+    return candidate_root / 'Wine Devel.app/Contents/Resources/wine'
 
 
-def validate(variant, runtime):
+def validate(variant, runtime, candidate_metadata):
     for probe, _ in PROBES:
         require(probe.is_file(), 'Missing probe: ' + str(probe))
     if variant == 'coherent':
-        for relative, digest in CANDIDATE_METADATA['modules'].items():
+        for relative, digest in candidate_metadata['modules'].items():
             path = runtime / relative
             require(path.is_file() and sha256(path) == digest,
                     'Candidate module changed: ' + relative)
 
 
-def environment(runtime, prefix, session, variant, initializing=False):
+def environment(runtime, prefix, session, variant, candidate_metadata,
+                initializing=False):
     families = ('WINE', 'ENDFIELD_', 'DYLD_', 'MVK_', 'MTL_', 'VK_', 'VULKAN_',
                 'MOLTENVK_', 'DXMT_', 'QT_', 'QTWEBENGINE_', 'QSG_', 'QML', 'ROSETTA_')
     env = {key: value for key, value in os.environ.items() if not key.startswith(families)}
@@ -80,8 +81,8 @@ def environment(runtime, prefix, session, variant, initializing=False):
         DXMT_LOG_PATH=str(session),
         DXMT_SHADER_CACHE_PATH=str(session / 'shader-cache'),
     )
-    if variant == 'coherent':
-        env['DXMT_CONFIG'] = CANDIDATE_METADATA['configuration']
+    if variant == 'coherent' and candidate_metadata.get('configuration'):
+        env['DXMT_CONFIG'] = candidate_metadata['configuration']
     return env
 
 
@@ -109,16 +110,21 @@ def synchronize_prefix(runtime, prefix):
         os.replace(temporary, target)
 
 
-def main(variant):
-    runtime = runtime_for(variant)
-    validate(variant, runtime)
+def main(variant, candidate_root, requested_probes):
+    candidate_metadata = None
+    if variant == 'coherent':
+        candidate_metadata = json.loads(
+            (candidate_root / 'CANDIDATE.json').read_text())
+    runtime = runtime_for(variant, candidate_root)
+    validate(variant, runtime, candidate_metadata)
     prefix = ROOT / 'tests/fixtures' / ('dxmt-' + variant + '-prefix')
     session = ROOT / 'tests/results' / (
         variant + '-' + time.strftime('%Y%m%d-%H%M%S') + '-' + uuid.uuid4().hex[:8])
     session.mkdir(parents=True)
     prefix.mkdir(parents=True, exist_ok=True)
 
-    init_env = environment(runtime, prefix, session, variant, initializing=True)
+    init_env = environment(runtime, prefix, session, variant,
+                           candidate_metadata, initializing=True)
     initialize = run_command([runtime / 'bin/wineboot', '-u'], init_env,
                              session / 'wineboot.log', 60)
     require(initialize['exit_code'] == 0, 'wineboot failed')
@@ -127,9 +133,14 @@ def main(variant):
     require(wait['exit_code'] == 0, 'wineserver did not finish after wineboot')
     synchronize_prefix(runtime, prefix)
 
-    env = environment(runtime, prefix, session, variant)
+    env = environment(runtime, prefix, session, variant, candidate_metadata)
     results = []
-    for probe, marker in PROBES:
+    probes = tuple(
+        item for item in PROBES
+        if not requested_probes or item[0].name in requested_probes
+    )
+    require(probes, 'No probes selected')
+    for probe, marker in probes:
         result = run_command([runtime / 'bin/wine', probe], env,
                              session / (probe.stem + '.log'), 180)
         require(result['exit_code'] == 0, probe.name + ' failed')
@@ -165,9 +176,14 @@ def main(variant):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('variant', choices=('current', 'coherent'))
+    parser.add_argument('--candidate-root', type=Path,
+                        default=DEFAULT_CANDIDATE_ROOT)
+    parser.add_argument('--probe', action='append', choices=tuple(
+        probe.name for probe, _ in PROBES))
     arguments = parser.parse_args()
     try:
-        main(arguments.variant)
+        main(arguments.variant, arguments.candidate_root.resolve(),
+             set(arguments.probe or ()))
     except Exception as exc:
         print('DXMT candidate test failed: ' + str(exc), file=sys.stderr)
         raise SystemExit(1)

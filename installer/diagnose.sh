@@ -89,7 +89,7 @@ metadata_value() {
 }
 
 {
-  printf 'bundle_format=1\n'
+  printf 'bundle_format=2\n'
   printf 'created_local=%s\n' "$(date '+%Y-%m-%d %H:%M:%S %z')"
   printf 'macos_version=%s\n' "$(/usr/bin/sw_vers -productVersion 2>/dev/null || echo unavailable)"
   printf 'macos_build=%s\n' "$(/usr/bin/sw_vers -buildVersion 2>/dev/null || echo unavailable)"
@@ -133,11 +133,16 @@ launcher_version="$(metadata_value "$INSTALL_ROOT/Launcher/.official-version")"
   record_file runtime "$wine/bin/wineserver"
   record_file runtime "$wine/lib/libMoltenVK.dylib"
   record_file runtime "$wine/share/wine/wine.inf"
-  for component in ntoskrnl.exe wineboot.exe kernel32.dll lsass.exe sechost.dll secur32.dll msv1_0.dll d3d11.dll dxgi.dll winemetal.dll; do
+  for component in ntoskrnl.exe wineboot.exe kernel32.dll kernelbase.dll userenv.dll lsass.exe sechost.dll secur32.dll msv1_0.dll d3d11.dll dxgi.dll winemetal.dll ucrtbase.dll; do
     record_file runtime "$wine/lib/wine/x86_64-windows/$component"
     record_file prefix "$INSTALL_ROOT/State/prefix/drive_c/windows/system32/$component"
   done
   record_file launcher-build "$INSTALL_ROOT/Launcher/AzurPromilia/$launcher_version/launcher.exe"
+  for component in icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak \
+                   snapshot_blob.bin v8_context_snapshot.bin locales/zh-CN.pak locales/en-US.pak \
+                   resources/app.asar res/app_config.dat; do
+    record_file launcher-runtime "$INSTALL_ROOT/Launcher/AzurPromilia/$launcher_version/$component"
+  done
   record_file game-build "$INSTALL_ROOT/Game/AzurPromilia_Game/AzurPromilia.exe"
   record_file game-build "$INSTALL_ROOT/Game/AzurPromilia_Game/AzurPromiliaBase.dll"
   record_file game-build "$INSTALL_ROOT/Game/AzurPromilia_Game/_index/version"
@@ -219,6 +224,12 @@ while IFS=$'\t' read -r mtime candidate; do
     printf '=== session %d ===\n' "$session_count"
     printf 'source=%s\n' "$candidate"
     printf 'mtime_unix=%s\n' "$((10#$mtime))"
+    if [ -f "$session_dir/completed" ] && [ ! -L "$session_dir/completed" ]; then
+      completed_status="$(/usr/bin/head -n 1 "$session_dir/completed")"
+      [[ "$completed_status" =~ ^-?[0-9]+$ ]] && printf 'completed=%s\n' "$completed_status" || printf '%s\n' 'completed=invalid'
+    else
+      printf '%s\n' 'completed=unavailable'
+    fi
     if [ -f "$result" ] && [ ! -L "$result" ]; then
       LC_ALL=C /usr/bin/grep -Eo '"(bootstrap_exit|server_exit|app_exit|wait_exit|forced_cleanup|lock_released)"[[:space:]]*:[[:space:]]*(true|false|null|-?[0-9]+)' "$result" | /usr/bin/sed -E 's/^"([^"]+)"[[:space:]]*:[[:space:]]*/result_\1=/' || true
     else
@@ -231,18 +242,37 @@ while IFS=$'\t' read -r mtime candidate; do
       }
     ' | /usr/bin/tail -n 2000
   } | sanitize >>"$work/recent-ace-errors.log"
+
+  {
+    printf '=== session %d ===\n' "$session_count"
+    printf 'source=%s\n' "$candidate"
+    printf 'mtime_unix=%s\n' "$((10#$mtime))"
+    if [ -f "$session_dir/completed" ] && [ ! -L "$session_dir/completed" ]; then
+      completed_status="$(/usr/bin/head -n 1 "$session_dir/completed")"
+      [[ "$completed_status" =~ ^-?[0-9]+$ ]] && printf 'completed=%s\n' "$completed_status" || printf '%s\n' 'completed=invalid'
+    else
+      printf '%s\n' 'completed=unavailable'
+    fi
+    /usr/bin/tail -n 50000 "$candidate" | /usr/bin/awk '
+      {
+        lower=tolower($0)
+        if (lower ~ /(icu_util|icudtl\.dat|icu data|invalid file descriptor to icu|failed to initialize icu|cef|chromium|electron)/) print substr($0, 1, 4096)
+      }
+    ' | /usr/bin/tail -n 2000
+  } | sanitize >>"$work/recent-launcher-errors.log"
 done < <(LC_ALL=C /usr/bin/sort -r "$sessions" | /usr/bin/head -n 5)
 rm -f "$sessions"
 if [ "$session_count" -eq 0 ]; then
   printf '%s\n' 'No session run.log was found.' >"$work/recent-ace-errors.log"
+  printf '%s\n' 'No session run.log was found.' >"$work/recent-launcher-errors.log"
 fi
 
 cat >"$work/README.txt" <<'EOF'
-此诊断包用于比较 ACE 驱动加载和 Wine 运行环境。
+此诊断包用于比较官方启动器、ACE 驱动加载和 Wine 运行环境。
 
-包含：系统与芯片摘要、安装/迁移版本、固定核心文件哈希、ACE 文件哈希、ACE 服务关键字段、最近保留的五次运行日志中的 ACE/ntoskrnl/服务相关行。
+包含：系统与芯片摘要、安装/迁移版本、固定核心文件哈希、启动器 ICU 与资源文件哈希、ACE 文件哈希、ACE 服务关键字段，以及最近保留的五次运行日志中的 CEF/ICU 和 ACE/ntoskrnl/服务相关行。
 动态服务状态不会在离线诊断中查询，因为诊断不会启动 Wine；支持包会记录各会话已有的退出结果。
-不打包：账号或令牌文件、完整 Wine prefix、游戏资源内容、完整运行日志、设备序列号。仅读取固定核心文件和 ACE 文件的字节以计算大小及哈希。筛选日志中的常见令牌、授权、Cookie 与密码字段会从字段起整段遮盖；安装根目录、用户名与用户主目录会替换为占位符。
+不打包：账号或令牌文件、完整 Wine prefix、游戏资源内容、完整运行日志、设备序列号。仅读取固定核心文件、启动器关键资源和 ACE 文件的字节以计算大小及哈希。筛选日志中的常见令牌、授权、Cookie 与密码字段会从字段起整段遮盖；安装根目录、用户名与用户主目录会替换为占位符。
 EOF
 
 /bin/chmod 600 "$work"/*

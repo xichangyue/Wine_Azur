@@ -4,7 +4,7 @@
 许可证；同一 Release 提供对应源码附件。
 
 - **Wine 11.16 与本项目修改**：LGPL-2.1-or-later。附件
-  `Wine-11.16-Azur-0.1.1-preview-source.tar.xz` 包含本版累计源码、补丁、构建信息与来源说明。
+  `Wine-11.16-Azur-0.2.0-preview-source.tar.xz` 包含本版累计源码、补丁、构建信息与来源说明。
 - **Gcenx macOS Wine builds 11.16**：未修改模块和依赖来自
   [Gcenx/macOS_Wine_builds](https://github.com/Gcenx/macOS_Wine_builds/releases/tag/11.16)。
 - **DXMT PR #251**：MIT。二进制来自上游工作流 42577539660，head

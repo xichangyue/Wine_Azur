@@ -3,7 +3,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PAYLOAD="$1"
 OUTPUT="$2"
-VERSION="${3:-v0.1.1-preview}"
+VERSION="${3:-v0.2.0-preview}"
 [[ "$VERSION" =~ ^v[0-9][A-Za-z0-9._-]*$ ]] || { echo '版本号格式无效'; exit 1; }
 PAYLOAD="$(cd "$PAYLOAD" && pwd)"
 mkdir -p "$OUTPUT"

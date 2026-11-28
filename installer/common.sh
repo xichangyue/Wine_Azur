@@ -70,6 +70,19 @@ validate_path() {
   [ -w "$parent" ] || fail '没有安装目录的写入权限，请选择当前用户可写入的位置。'
 }
 
+isolate_wine_user_folders() {
+  local wine_user user_root name path
+  wine_user="${USER:-$(/usr/bin/id -un)}"
+  user_root="$PREFIX/drive_c/users/$wine_user"
+  mkdir -p "$user_root"
+  for name in Desktop Documents Downloads Music Pictures Videos; do
+    path="$user_root/$name"
+    [ ! -L "$path" ] || rm -- "$path"
+    [ ! -e "$path" ] || [ -d "$path" ] || fail "独立 Wine 用户目录中存在同名文件：$path"
+    mkdir -p "$path"
+  done
+}
+
 to_wine_z_path() {
   printf 'Z:%s' "$1" | /usr/bin/sed 's|/|\\|g'
 }
@@ -99,13 +112,37 @@ load_environment() {
   fi
 }
 
+launcher_resources_valid() {
+  local root="$1" version="$2" directory file size
+  [[ "$version" =~ ^[0-9][A-Za-z0-9._-]*$ ]] || return 1
+  directory="$root/Launcher/AzurPromilia/$version"
+  for file in launcher.exe icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak \
+              snapshot_blob.bin v8_context_snapshot.bin locales/zh-CN.pak locales/en-US.pak \
+              resources/app.asar res/app_config.dat; do
+    [ -f "$directory/$file" ] && [ ! -L "$directory/$file" ] && [ -r "$directory/$file" ] || return 1
+    size="$(/usr/bin/stat -f %z "$directory/$file" 2>/dev/null)" || return 1
+    [ "$size" -gt 0 ] || return 1
+  done
+  size="$(/usr/bin/stat -f %z "$directory/launcher.exe" 2>/dev/null)" || return 1
+  [ "$size" -ge 1048576 ] || return 1
+  size="$(/usr/bin/stat -f %z "$directory/icudtl.dat" 2>/dev/null)" || return 1
+  [ "$size" -ge 1048576 ] || return 1
+}
+
 official_launcher() {
   local version
   [ -f "$INSTALL_ROOT/Launcher/.official-version" ] || return 1
   version="$(/usr/bin/head -n 1 "$INSTALL_ROOT/Launcher/.official-version")"
-  [[ "$version" =~ ^[0-9][A-Za-z0-9._-]*$ ]] || return 1
-  [ -f "$INSTALL_ROOT/Launcher/AzurPromilia/$version/launcher.exe" ] || return 1
+  launcher_resources_valid "$INSTALL_ROOT" "$version" || return 1
   printf '%s\n' "$INSTALL_ROOT/Launcher/AzurPromilia/$version/launcher.exe"
+}
+
+official_launcher_windows_path() {
+  local version
+  [ -f "$INSTALL_ROOT/Launcher/.official-version" ] || return 1
+  version="$(/usr/bin/head -n 1 "$INSTALL_ROOT/Launcher/.official-version")"
+  launcher_resources_valid "$INSTALL_ROOT" "$version" || return 1
+  printf 'C:\\AzurPromilia\\Launcher\\AzurPromilia\\%s\\launcher.exe\n' "$version"
 }
 
 verify_payload() {
@@ -120,13 +157,13 @@ verify_payload() {
 
 verify_installation() {
   [ -f "$INSTALL_ROOT/.azur-promilia-installer-v1" ] && [ ! -L "$INSTALL_ROOT/.azur-promilia-installer-v1" ] || fail '这不是受管理的蓝色星原安装目录。'
-  official_launcher >/dev/null || fail '缺少官方启动器，请在原目录运行安装器修复。'
+  official_launcher >/dev/null || fail '官方启动器或 ICU 数据不完整，请在原目录运行安装器修复。'
   [ -f "$PREFIX/system.reg" ] || fail 'Wine 环境尚未配置完成。'
   [ -x "$INSTALL_ROOT/Helpers/AzurRestartBridge" ] || fail '缺少游戏更新重启组件，请运行安装器修复。'
   (cd "$RECOVERY" && /usr/bin/shasum -a 256 -c PROFILE-SHA256.txt) >/dev/null || fail '运行配置已变化，请重新安装修复。'
   (cd "$WINE_ROOT" && /usr/bin/shasum -a 256 -c "$RECOVERY/CORE-SHA256.txt") >/dev/null || fail '核心运行库校验失败，请重新安装修复。'
   local name
-  for name in ntoskrnl.exe wineboot.exe kernel32.dll lsass.exe sechost.dll secur32.dll msv1_0.dll d3d11.dll dxgi.dll winemetal.dll ucrtbase.dll; do
+  for name in ntoskrnl.exe wineboot.exe kernel32.dll kernelbase.dll userenv.dll lsass.exe sechost.dll secur32.dll msv1_0.dll d3d11.dll dxgi.dll winemetal.dll ucrtbase.dll; do
     /usr/bin/cmp -s "$WINE_ROOT/lib/wine/x86_64-windows/$name" "$PREFIX/drive_c/windows/system32/$name" || fail "环境组件不配套：${name}。请运行安装器修复。"
   done
   [ "$(readlink "$PREFIX/drive_c/AzurPromilia/Launcher")" = '../../../../Launcher' ] && [ -d "$PREFIX/drive_c/AzurPromilia/Launcher" ] || fail '启动器映射已变化，请运行安装器修复。'
