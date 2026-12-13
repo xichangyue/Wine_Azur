@@ -8,6 +8,7 @@ from pathlib import Path
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -64,11 +65,28 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('"$launcher_windows" source=3 --disable-gpu',
                       (REPO / "installer/run.sh").read_text())
 
+    def test_prefix_drives_and_game_download_path_are_seeded(self):
+        setup = (REPO / "installer/setup.sh").read_text()
+        common = (REPO / "installer/common.sh").read_text()
+        installation_test = (REPO / "installer/test-installation.sh").read_text()
+        installer = (REPO / "installer/Installer.swift").read_text()
+
+        self.assertIn("ln -s '/' \"$PREFIX/dosdevices/z:\"", setup)
+        self.assertIn("readlink \"$PREFIX/dosdevices/z:\"", common)
+        self.assertIn("readlink \"$DEST/State/prefix/dosdevices/z:\"", installation_test)
+        self.assertIn('mkdir -p "$DEST/Game/AzurPromilia_Game"', setup)
+        self.assertIn(r'[HKEY_CURRENT_USER\Software\AzurPromilia\35_C000]', setup)
+        self.assertIn(
+            r'"Path"="C:\\AzurPromilia\\Game\\AzurPromilia_Game"', setup)
+        self.assertNotIn(
+            "请先正常退出蓝色星原游戏与启动器，再重试。详细原因见日志", installer)
+        self.assertIn(r"退出码 \(p.terminationStatus)", installer)
+
     def test_runtime_configuration(self):
         version = json.loads((REPO / "config/base-runtime-version.json").read_text())
         environment = json.loads((REPO / "config/runtime-environment.json").read_text())
         candidate = json.loads((REPO / "config/dxmt-candidate.json").read_text())
-        self.assertEqual(version["version"], "0.2.0-preview")
+        self.assertEqual(version["version"], "0.2.1-preview")
         self.assertFalse(version["isolation"]["shares_mutable_state_with_endfield"])
         self.assertEqual(environment["DXMT_CONFIG"],
                          "d3d11.coherentEventCompletion = True")
@@ -274,6 +292,51 @@ class InstallerTests(unittest.TestCase):
                 process.terminate()
                 process.wait(timeout=5)
             process.communicate()
+
+    def test_python_restart_bridge_uses_selected_prefix(self):
+        root = self.temp / "python-bridge-fixture"
+        script = root / "scripts/launch-azur-promilia.py"
+        candidate = (root / "runtime/candidates/"
+                     "dxmt-coherent-event-async-shader-appcontainer")
+        script.parent.mkdir(parents=True)
+        candidate.mkdir(parents=True)
+        (root / "config").mkdir()
+        shutil.copy2(REPO / "scripts/launch-azur-promilia.py", script)
+        (root / "config/base-runtime-version.json").write_text("{}\n")
+        (root / "config/runtime-environment.json").write_text("{}\n")
+        candidate.joinpath("CANDIDATE.json").write_text(json.dumps({
+            "name": "selected-candidate",
+            "configuration": "d3d11.coherentEventCompletion = True",
+            "modules": {},
+        }))
+        profile = root / "profile"
+        probe = """
+import importlib.util
+import io
+import sys
+
+spec = importlib.util.spec_from_file_location("azur_launcher", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.select_runtime(True)
+events = io.StringIO()
+bridge = module.UpdateRestartBridge({}, io.StringIO(), events)
+print(bridge.restart_root)
+print(events.getvalue(), end="")
+"""
+        environment = {**os.environ, "AZUR_PROMILIA_PROFILE": str(profile)}
+        result = subprocess.run(
+            [sys.executable, "-c", probe, str(script)], env=environment,
+            check=True, capture_output=True, text=True,
+        )
+        lines = result.stdout.splitlines()
+        expected = (profile / "prefix-dxmt-coherent-pr251/drive_c/users" /
+                    (os.environ.get("USER") or Path.home().name) /
+                    "AppData/LocalLow/manjuu/AzurPromilia/RestartRequests")
+        self.assertEqual(lines[0], str(expected))
+        event = json.loads(lines[1])
+        self.assertEqual(event["event"], "bridge_started")
+        self.assertEqual(event["restart_root"], str(expected))
 
     def test_logout_transition_detector(self):
         result = subprocess.run([

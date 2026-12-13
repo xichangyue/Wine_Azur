@@ -1,4 +1,4 @@
-# 蓝色星原 Mac 安装器 0.2.0-preview
+# 蓝色星原 Mac 安装器 0.2.1-preview
 
 需要 Apple Silicon、macOS 26 或更新版本及 Rosetta 2。使用者无需安装编译器或 Python。
 
@@ -21,6 +21,7 @@ Direct3D 11 / DXMT / Metal，并启用 coherent-event 完成顺序修正。
 安装器在临时事务目录中准备
 运行库并复制现有 State，校验成功后才切换；Game、Launcher、登录环境、设置与缓存保留。
 切换失败会恢复原环境，成功后删除本安装器创建的旧运行库事务副本。
+更新过程会恢复 Wine `Z:` 映射，并写入官方启动器的游戏下载目录记录；旧环境无需重新下载游戏。
 
 ## 外置磁盘与移动目录
 

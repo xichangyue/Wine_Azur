@@ -169,4 +169,5 @@ verify_installation() {
   [ "$(readlink "$PREFIX/drive_c/AzurPromilia/Launcher")" = '../../../../Launcher' ] && [ -d "$PREFIX/drive_c/AzurPromilia/Launcher" ] || fail '启动器映射已变化，请运行安装器修复。'
   [ "$(readlink "$PREFIX/drive_c/AzurPromilia/Game")" = '../../../../Game' ] && [ -d "$PREFIX/drive_c/AzurPromilia/Game" ] || fail '游戏下载位置已变化，请恢复 C:\AzurPromilia\Game。'
   [ "$(readlink "$PREFIX/dosdevices/c:")" = '../drive_c' ] || fail 'Wine C: 映射已变化。'
+  [ "$(readlink "$PREFIX/dosdevices/z:")" = '/' ] || fail 'Wine Z: 映射已变化，请运行安装器修复。'
 }

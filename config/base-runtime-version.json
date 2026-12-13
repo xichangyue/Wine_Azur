@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0-preview",
+  "version": "0.2.1-preview",
   "product": "Wine_Azur",
   "scope": "Azur Promilia isolated Wine runtime with DXMT coherent event completion, asynchronous shader startup, AppContainer SID support, native updater restart bridge, and logout transition recovery",
   "runtime_relative": "runtime/Wine Devel.app/Contents/Resources/wine",

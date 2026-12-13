@@ -389,15 +389,16 @@ class UpdateRestartBridge:
     """Complete the game's PowerShell restart handshake on Wine."""
 
     def __init__(self, env, program_log, event_log, process_probe=game_processes,
-                 restart_root=RESTART_ROOT, launch=None, clock=time.monotonic):
+                 restart_root=None, launch=None, clock=time.monotonic):
         self.env = env
         self.program_log = program_log
         self.event_log = event_log
         self.process_probe = process_probe
-        self.restart_root = restart_root
+        self.restart_root = RESTART_ROOT if restart_root is None else restart_root
         self.launch = launch or self._launch
         self.clock = clock
         self.active = None
+        self._event('bridge_started', restart_root=str(self.restart_root))
 
     def _event(self, name, **details):
         write_bridge_event(self.event_log, name, **details)

@@ -16,6 +16,8 @@ test -x "$DEST/Helpers/AzurRestartBridge"
 test "$(readlink "$DEST/State/prefix/drive_c/AzurPromilia/Launcher")" = '../../../../Launcher'
 test "$(readlink "$DEST/State/prefix/drive_c/AzurPromilia/Game")" = '../../../../Game'
 test "$(readlink "$DEST/State/prefix/dosdevices/c:")" = '../drive_c'
+test "$(readlink "$DEST/State/prefix/dosdevices/z:")" = '/'
+test -d "$DEST/Game/AzurPromilia_Game"
 test -f "$DEST/State/prefix/drive_c/AzurPromilia/Launcher/AzurPromilia/$version/launcher.exe"
 (cd "$DEST/Recovery/runtime" && /usr/bin/shasum -a 256 -c ../RUNTIME-SHA256.txt) >/dev/null
 (cd "$DEST/Recovery" && /usr/bin/shasum -a 256 -c PROFILE-SHA256.txt) >/dev/null

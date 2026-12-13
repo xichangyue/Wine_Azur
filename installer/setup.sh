@@ -107,6 +107,7 @@ mkdir "$work/new" "$work/backup"
 touched=()
 committed=0
 game_created=0
+game_target_created=0
 wine_started=0
 
 cleanup() {
@@ -128,6 +129,7 @@ cleanup() {
       [ ! -e "$work/backup/$name" ] && [ ! -L "$work/backup/$name" ] ||
         mv "$work/backup/$name" "$DEST/$name"
     done
+    [ "$game_target_created" != 1 ] || rmdir "$DEST/Game/AzurPromilia_Game" 2>/dev/null || true
     [ "$game_created" != 1 ] || rmdir "$DEST/Game" 2>/dev/null || true
     echo '安装未完成，原有蓝色星原环境已保留或恢复；可在同一目录重试。' >&2
   elif [ -n "$(/bin/ls -A "$work/backup")" ]; then
@@ -198,6 +200,10 @@ else
 fi
 
 if [ ! -d "$DEST/Game" ]; then mkdir "$DEST/Game"; game_created=1; fi
+if [ ! -d "$DEST/Game/AzurPromilia_Game" ]; then
+  mkdir -p "$DEST/Game/AzurPromilia_Game"
+  game_target_created=1
+fi
 
 stage='准备 Wine 用户环境'
 echo '正在准备独立 Wine 环境；已有游戏、账号环境与启动器数据保持保留……'
@@ -215,6 +221,9 @@ isolate_wine_user_folders
 if [ -L "$PREFIX/dosdevices/c:" ]; then rm "$PREFIX/dosdevices/c:"
 elif [ -e "$PREFIX/dosdevices/c:" ]; then fail 'Wine C: 映射位置已有实体目录。'; fi
 ln -s '../drive_c' "$PREFIX/dosdevices/c:"
+if [ -L "$PREFIX/dosdevices/z:" ]; then rm "$PREFIX/dosdevices/z:"
+elif [ -e "$PREFIX/dosdevices/z:" ]; then fail 'Wine Z: 映射位置已有实体目录。'; fi
+ln -s '/' "$PREFIX/dosdevices/z:"
 for mapping in Launcher Game; do
   path="$PREFIX/drive_c/AzurPromilia/$mapping"
   if [ -L "$path" ]; then rm "$path"
@@ -273,6 +282,10 @@ Windows Registry Editor Version 5.00
 "InstallUUID"="__UUID__"
 "Publisher"="Manjuu Network Technology"
 "UninstallString"="\"C:\\AzurPromilia\\Launcher\\AzurPromilia\\__VERSION__\\uninstall.exe\" source=3"
+
+[HKEY_CURRENT_USER\Software\AzurPromilia\35_C000]
+"Exe"="AzurPromilia.exe"
+"Path"="C:\\AzurPromilia\\Game\\AzurPromilia_Game"
 REG
 /usr/bin/sed -i '' -e "s/__VERSION__/$official_version/g" -e "s/__UUID__/$install_uuid/g" "$registry"
 "$WINE_ROOT/bin/wine" reg.exe import "$registry" >>"$detail_log" 2>&1

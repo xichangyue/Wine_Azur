@@ -5,7 +5,7 @@ import Darwin
 private let manager = FileManager.default
 private let markerName = ".azur-promilia-installer-v1"
 private let acceptedLaunchModes = ["Launcher", "Diagnose"]
-private let installerVersion = "0.2.0-preview"
+private let installerVersion = "0.2.1-preview"
 private let officialInfoURL = URL(string: "https://api-grp.manjuu.com/activity/web/download/info?gameId=35")!
 private let officialSiteURL = "https://azurpromilia.manjuu.com/"
 private let officialDownloadMinimumBytes: Int64 = 1024 * 1024
@@ -881,7 +881,7 @@ if let mode = Bundle.main.object(forInfoDictionaryKey: "LaunchMode") as? String 
         } else if mode == "Diagnose" {
             alert("诊断包生成失败", "详细原因见日志：\n\(log.path)")
         } else if p.terminationStatus != 0 {
-            alert("未能正常启动", "请先正常退出蓝色星原游戏与启动器，再重试。详细原因见日志：\n\(log.path)")
+            alert("未能正常启动", "启动脚本已退出（退出码 \(p.terminationStatus)）。只有日志明确提示已有游戏或启动器进程时，才需要先退出；其他情况请按日志原因处理。\n\n详细日志：\n\(log.path)")
         }
     } catch {
         if CommandLine.arguments.contains("--check") {
